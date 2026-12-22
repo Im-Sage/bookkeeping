@@ -1,6 +1,11 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../../../core/supabase/supabase_config.dart';
+import '../../../core/utils/uuid_v5.dart';
+
 class BackupFormatException implements Exception {
   const BackupFormatException(this.message);
   final String message;
@@ -9,24 +14,173 @@ class BackupFormatException implements Exception {
   String toString() => message;
 }
 
-/// Validates legacy `bookkeeping_backup_*.json` files and reserves the
-/// repository contract for Phase 2 Supabase migration & Phase 4 export.
-class BackupRepository {
-  BackupRepository();
+class LegacyMigrationResult {
+  const LegacyMigrationResult({
+    required this.categoriesInserted,
+    required this.categoriesReused,
+    required this.transactionsInserted,
+    required this.transactionsSkipped,
+    required this.balanceDeltaCents,
+  });
 
-  static const _notMigratedMessage =
-      '本地 SQLite 已移除，云端备份导出与旧版 JSON 迁移将在 Phase 2 / Phase 4 接入 Supabase。';
+  final int categoriesInserted;
+  final int categoriesReused;
+  final int transactionsInserted;
+  final int transactionsSkipped;
+  final int balanceDeltaCents;
 
-  Future<BackupExport> createBackup() =>
-      Future.error(StateError(_notMigratedMessage));
+  factory LegacyMigrationResult.fromMap(Map<String, Object?> map) =>
+      LegacyMigrationResult(
+        categoriesInserted: (map['categories_inserted'] as num?)?.toInt() ?? 0,
+        categoriesReused: (map['categories_reused'] as num?)?.toInt() ?? 0,
+        transactionsInserted:
+            (map['transactions_inserted'] as num?)?.toInt() ?? 0,
+        transactionsSkipped: (map['transactions_skipped'] as num?)?.toInt() ?? 0,
+        balanceDeltaCents: (map['balance_delta_cents'] as num?)?.toInt() ?? 0,
+      );
+}
 
-  Future<void> importBackupBytes(List<int> bytes) async {
-    validateLegacyBackup(utf8.decode(bytes));
-    throw StateError(_notMigratedMessage);
+class BackupExport {
+  const BackupExport({required this.fileName, required this.bytes});
+
+  final String fileName;
+  final Uint8List bytes;
+}
+
+class ValidatedLegacyBackup {
+  const ValidatedLegacyBackup({
+    required this.categories,
+    required this.transactions,
+  });
+
+  final List<Map<String, Object?>> categories;
+  final List<Map<String, Object?>> transactions;
+
+  int get activeTransactionCount =>
+      transactions.where((item) => (item['is_deleted'] as int? ?? 0) == 0).length;
+
+  int get deletedTransactionCount =>
+      transactions.length - activeTransactionCount;
+
+  DateTime? get earliestOccurredAt {
+    DateTime? min;
+    for (final tx in transactions) {
+      final parsed = DateTime.parse(tx['occurred_at'] as String).toLocal();
+      if (min == null || parsed.isBefore(min)) min = parsed;
+    }
+    return min;
   }
 
-  Future<void> clearTransactions() =>
-      Future.error(StateError(_notMigratedMessage));
+  DateTime? get latestOccurredAt {
+    DateTime? max;
+    for (final tx in transactions) {
+      final parsed = DateTime.parse(tx['occurred_at'] as String).toLocal();
+      if (max == null || parsed.isAfter(max)) max = parsed;
+    }
+    return max;
+  }
+}
+
+/// Validates legacy `bookkeeping_backup_*.json` files and migrates them
+/// incrementally into Supabase via the atomic `import_legacy_backup` RPC.
+class BackupRepository {
+  BackupRepository({this._client});
+
+  final SupabaseClient? _client;
+
+  SupabaseClient get _db => _client ?? SupabaseConfig.client;
+
+  Future<BackupExport> createBackup() => Future.error(
+    StateError('新版全量 JSON / CSV 云端备份导出将在 Phase 4 提供。'),
+  );
+
+  /// Kept for backward compatibility with existing validation tests.
+  Future<void> importBackupBytes(List<int> bytes) async {
+    validateLegacyBackup(utf8.decode(bytes));
+    throw StateError('请通过旧版备份迁移向导选择默认活期账户后导入。');
+  }
+
+  ValidatedLegacyBackup decodeAndValidateBytes(List<int> bytes) =>
+      validateLegacyBackup(utf8.decode(bytes));
+
+  /// Converts a validated legacy backup into the payload expected by
+  /// PostgreSQL RPC `public.import_legacy_backup`.
+  ///
+  /// Deterministic UUID v5 seeds (strictly NO `exported_at`):
+  /// - category:    `user_id + ':category:' + legacy_id`
+  /// - transaction: `user_id + ':tx:' + legacy_id + ':' + created_at`
+  static ({
+    List<Map<String, Object?>> categories,
+    List<Map<String, Object?>> transactions,
+  }) buildLegacyMigrationPayload({
+    required ValidatedLegacyBackup backup,
+    required String userId,
+  }) {
+    String toUtcIso(String raw) => DateTime.parse(raw).toUtc().toIso8601String();
+
+    final categoriesPayload = [
+      for (final item in backup.categories)
+        {
+          'legacy_id': '${item['id']}',
+          'id': UuidV5.legacyCategoryUuid(
+            userId: userId,
+            legacyId: item['id'] as int,
+          ),
+          'name': (item['name'] as String).trim(),
+          'type': item['type'],
+          'icon': item['icon'],
+          'sort_order': item['sort_order'],
+          'is_deleted': (item['is_deleted'] as int? ?? 0) == 1,
+          'created_at': toUtcIso(item['created_at'] as String),
+          'updated_at': toUtcIso(item['created_at'] as String),
+        },
+    ];
+
+    final transactionsPayload = [
+      for (final item in backup.transactions)
+        {
+          'id': UuidV5.legacyTransactionUuid(
+            userId: userId,
+            legacyId: item['id'] as int,
+            createdAt: item['created_at'] as String,
+          ),
+          'type': item['type'],
+          'legacy_category_id': '${item['category_id']}',
+          'amount_cents': item['amount_cents'],
+          'note': item['note'],
+          'occurred_at': toUtcIso(item['occurred_at'] as String),
+          'created_at': toUtcIso(item['created_at'] as String),
+          'updated_at': toUtcIso(item['updated_at'] as String),
+          'is_deleted': (item['is_deleted'] as int? ?? 0) == 1,
+        },
+    ];
+
+    return (categories: categoriesPayload, transactions: transactionsPayload);
+  }
+
+  Future<LegacyMigrationResult> importLegacyBackup({
+    required ValidatedLegacyBackup backup,
+    required String userId,
+    String? defaultAccountId,
+    required bool recalculateBalance,
+  }) async {
+    final payload = buildLegacyMigrationPayload(
+      backup: backup,
+      userId: userId,
+    );
+    final raw = await _db.rpc(
+      'import_legacy_backup',
+      params: {
+        'p_categories': payload.categories,
+        'p_transactions': payload.transactions,
+        'p_default_account_id': defaultAccountId,
+        'p_recalculate_balance': recalculateBalance,
+      },
+    );
+    return LegacyMigrationResult.fromMap(
+      Map<String, Object?>.from(raw as Map),
+    );
+  }
 
   ValidatedLegacyBackup validateLegacyBackup(String source) {
     Object? decoded;
@@ -163,21 +317,4 @@ class BackupRepository {
 
   bool _isIsoDate(Object? value) =>
       value is String && DateTime.tryParse(value) != null;
-}
-
-class BackupExport {
-  const BackupExport({required this.fileName, required this.bytes});
-
-  final String fileName;
-  final Uint8List bytes;
-}
-
-class ValidatedLegacyBackup {
-  const ValidatedLegacyBackup({
-    required this.categories,
-    required this.transactions,
-  });
-
-  final List<Map<String, Object?>> categories;
-  final List<Map<String, Object?>> transactions;
 }

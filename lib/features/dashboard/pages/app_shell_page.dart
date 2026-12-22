@@ -1,14 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
+import '../../../core/supabase/realtime_sync_service.dart';
 import '../../../core/supabase/supabase_config.dart';
+import '../../../core/utils/money_utils.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/metric_card.dart';
 import '../../../shared/widgets/responsive_shell.dart';
+import '../../account/pages/account_manage_page.dart';
+import '../../account/providers/account_provider.dart';
+import '../../category/providers/category_provider.dart';
 import '../../settings/pages/settings_page.dart';
+import '../../transaction/models/transaction_model.dart';
+import '../../transaction/pages/add_transaction_page.dart';
+import '../../transaction/pages/transaction_list_page.dart';
+import '../../transaction/providers/transaction_provider.dart';
 
-/// Top-level adaptive workspace shell delivered in Phase 1.
-///
-/// Phase 2–4 progressively replace placeholder tabs with live Realtime views.
+/// Top-level adaptive workspace shell with Supabase Realtime synchronization.
 class AppShellPage extends StatefulWidget {
   const AppShellPage({
     super.key,
@@ -28,27 +36,68 @@ class AppShellPage extends StatefulWidget {
 }
 
 class _AppShellPageState extends State<AppShellPage> {
+  final _realtimeSync = RealtimeSyncService();
   int _selectedIndex = 0;
+  String? _bootError;
 
   @override
   void initState() {
     super.initState();
-    _ensureDefaultCategories();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrapWorkspace());
   }
 
-  /// Calls the idempotent `seed_default_categories` RPC on first sign-in.
-  Future<void> _ensureDefaultCategories() async {
+  @override
+  void dispose() {
+    _realtimeSync.unsubscribe();
+    super.dispose();
+  }
+
+  Future<void> _bootstrapWorkspace() async {
+    final categoryProvider = context.read<CategoryProvider>();
+    final accountProvider = context.read<AccountProvider>();
+    final txProvider = context.read<TransactionProvider>();
     try {
       await SupabaseConfig.client.rpc('seed_default_categories');
-    } catch (_) {
-      // Schema may not yet be applied on a brand-new project; Phase 2 surfaces
-      // explicit error states once cloud repositories are wired.
+    } catch (error) {
+      if (mounted) setState(() => _bootError = '初始化默认分类失败（请确认已执行 schema.sql）：$error');
+    }
+    if (!mounted) return;
+    await Future.wait([
+      categoryProvider.load(),
+      accountProvider.load(),
+      txProvider.loadAll(),
+    ]);
+    final userId = SupabaseConfig.client.auth.currentUser?.id;
+    if (userId != null && mounted) {
+      _realtimeSync.subscribe(
+        userId: userId,
+        onCategoriesChanged: () {
+          if (mounted) context.read<CategoryProvider>().load();
+        },
+        onAccountsChanged: () {
+          if (mounted) context.read<AccountProvider>().load();
+        },
+        onTransactionsChanged: () {
+          if (mounted) context.read<TransactionProvider>().loadAll();
+        },
+      );
     }
   }
 
-  void _showPhase2Hint() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('记账、内部转账与实时同步将在 Phase 2 接入。')),
+  Future<void> _handleSignOut() async {
+    await _realtimeSync.unsubscribe();
+    if (!mounted) return;
+    context.read<CategoryProvider>().reset();
+    context.read<AccountProvider>().reset();
+    context.read<TransactionProvider>().reset();
+    await widget.onSignOut();
+  }
+
+  void _openAddTransaction({String? initialType}) {
+    Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => AddTransactionPage(initialType: initialType),
+      ),
     );
   }
 
@@ -59,20 +108,21 @@ class _AppShellPageState extends State<AppShellPage> {
         label: '总览',
         icon: Icons.dashboard_outlined,
         selectedIcon: Icons.dashboard_rounded,
-        builder: (_) => const _DashboardPlaceholderTab(),
+        builder: (_) => _OverviewTab(
+          bootError: _bootError,
+          onOpenAccounts: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(builder: (_) => const AccountManagePage()),
+          ),
+          onOpenTransactions: () => setState(() => _selectedIndex = 1),
+          onQuickTransfer: () =>
+              _openAddTransaction(initialType: TransactionTypes.transfer),
+        ),
       ),
       ShellDestination(
         label: '明细',
         icon: Icons.receipt_long_outlined,
         selectedIcon: Icons.receipt_long_rounded,
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text('收支与账务明细')),
-          body: const EmptyState(
-            icon: Icons.receipt_long_outlined,
-            title: '明细模块将在 Phase 2 接入',
-            subtitle: '将支持收入 / 支出 / 内部转账 / 理财校准筛选、编辑与 Supabase 实时同步。',
-          ),
-        ),
+        builder: (_) => const TransactionListPage(),
       ),
       ShellDestination(
         label: '理财',
@@ -80,10 +130,17 @@ class _AppShellPageState extends State<AppShellPage> {
         selectedIcon: Icons.savings_rounded,
         builder: (_) => Scaffold(
           appBar: AppBar(title: const Text('存款与理财')),
-          body: const EmptyState(
+          body: EmptyState(
             icon: Icons.savings_outlined,
             title: '存款与理财模块将在 Phase 3 接入',
-            subtitle: '将支持定存/大额存单按天计息、理财一键批量校准及 7/30 天临期预警。',
+            subtitle: '现在可先在“账户管理”中创建定期存款 / 银行理财账户。',
+            action: FilledButton.icon(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(builder: (_) => const AccountManagePage()),
+              ),
+              icon: const Icon(Icons.account_balance_wallet_outlined),
+              label: const Text('前往账户管理'),
+            ),
           ),
         ),
       ),
@@ -106,7 +163,7 @@ class _AppShellPageState extends State<AppShellPage> {
         selectedIcon: Icons.settings_rounded,
         builder: (_) => SettingsPage(
           userEmail: widget.userEmail,
-          onSignOut: widget.onSignOut,
+          onSignOut: _handleSignOut,
           themeMode: widget.themeMode,
           onThemeModeChanged: widget.onThemeModeChanged,
         ),
@@ -117,88 +174,197 @@ class _AppShellPageState extends State<AppShellPage> {
       destinations: destinations,
       selectedIndex: _selectedIndex,
       onSelected: (index) => setState(() => _selectedIndex = index),
-      onPrimaryAction: _showPhase2Hint,
+      onPrimaryAction: _openAddTransaction,
     );
   }
 }
 
-class _DashboardPlaceholderTab extends StatelessWidget {
-  const _DashboardPlaceholderTab();
+class _OverviewTab extends StatelessWidget {
+  const _OverviewTab({
+    required this.bootError,
+    required this.onOpenAccounts,
+    required this.onOpenTransactions,
+    required this.onQuickTransfer,
+  });
+
+  final String? bootError;
+  final VoidCallback onOpenAccounts;
+  final VoidCallback onOpenTransactions;
+  final VoidCallback onQuickTransfer;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final accountProvider = context.watch<AccountProvider>();
+    final txProvider = context.watch<TransactionProvider>();
+    final snapshot = accountProvider.balanceSnapshot;
+    final monthBalance = txProvider.summary?.monthBalanceCents ?? 0;
+    final monthIncome = txProvider.summary?.monthIncomeCents ?? 0;
+    final monthExpense = txProvider.summary?.monthExpenseCents ?? 0;
+    final recent = txProvider.recentTransactions;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('资产总览')),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final crossAxisCount = constraints.maxWidth >= 900 ? 4 : 2;
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-            children: [
-              GridView.count(
-                crossAxisCount: crossAxisCount,
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-                childAspectRatio: crossAxisCount == 4 ? 1.55 : 1.45,
-                children: const [
-                  MetricCard(
-                    label: '总资产',
-                    value: '¥0.00',
-                    subtitle: 'Phase 4 实时聚合',
-                    icon: Icons.account_balance_outlined,
-                  ),
-                  MetricCard(
-                    label: '净资产',
-                    value: '¥0.00',
-                    subtitle: '总资产 - 待还负债',
-                    icon: Icons.trending_up_outlined,
-                  ),
-                  MetricCard(
-                    label: '可用流动资金',
-                    value: '¥0.00',
-                    subtitle: '活期与高流动性资产',
-                    icon: Icons.payments_outlined,
-                  ),
-                  MetricCard(
-                    label: '本月净现金流',
-                    value: '¥0.00',
-                    subtitle: '收入 - 支出',
-                    icon: Icons.swap_vert_outlined,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Phase 1 底座已就绪',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
+      appBar: AppBar(
+        title: const Text('资产总览'),
+        actions: [
+          IconButton(
+            tooltip: '账户管理',
+            onPressed: onOpenAccounts,
+            icon: const Icon(Icons.account_balance_wallet_outlined),
+          ),
+          IconButton(
+            tooltip: '内部转账',
+            onPressed: onQuickTransfer,
+            icon: const Icon(Icons.swap_horiz),
+          ),
+          IconButton(
+            tooltip: '刷新数据',
+            onPressed: () async {
+              final categoryProvider = context.read<CategoryProvider>();
+              await Future.wait([
+                accountProvider.load(),
+                txProvider.loadAll(),
+                categoryProvider.load(),
+              ]);
+            },
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: () => Future.wait([
+          accountProvider.load(),
+          txProvider.loadAll(),
+          context.read<CategoryProvider>().load(),
+        ]),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final crossAxisCount = constraints.maxWidth >= 900 ? 4 : 2;
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+              children: [
+                if (bootError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Card(
+                      color: Theme.of(context).colorScheme.errorContainer,
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Text(
+                          bootError!,
+                          style: TextStyle(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onErrorContainer,
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        '已完成 Supabase 鉴权门禁、Light/Dark 主题、整数分与基点工具、'
-                        '响应式导航壳层（窄屏底部导航 / 宽屏左侧 NavigationRail）'
-                        '以及跨端 file_selector 封装。',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
+                GridView.count(
+                  crossAxisCount: crossAxisCount,
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  childAspectRatio: crossAxisCount == 4 ? 1.5 : 1.4,
+                  children: [
+                    MetricCard(
+                      label: '总资产',
+                      value: formatAmount(snapshot.totalAssetsCents),
+                      subtitle: '${accountProvider.accounts.length} 个活跃账户',
+                      icon: Icons.account_balance_outlined,
+                    ),
+                    MetricCard(
+                      label: '净资产',
+                      value: formatAmount(snapshot.netWorthCents),
+                      subtitle:
+                          '待还负债 ${formatAmount(snapshot.totalLiabilitiesCents)}',
+                      icon: Icons.trending_up_outlined,
+                      valueColor: snapshot.netWorthCents < 0
+                          ? Colors.red
+                          : Theme.of(context).colorScheme.primary,
+                    ),
+                    MetricCard(
+                      label: '可用流动资金',
+                      value: formatAmount(snapshot.liquidAssetsCents),
+                      subtitle: '活期与高流动性账户',
+                      icon: Icons.payments_outlined,
+                    ),
+                    MetricCard(
+                      label: '本月净现金流',
+                      value: formatAmount(monthBalance, signed: true),
+                      subtitle:
+                          '收 ${formatAmount(monthIncome)} · 支 ${formatAmount(monthExpense)}',
+                      icon: Icons.swap_vert_outlined,
+                      valueColor: monthBalance < 0 ? Colors.red : Colors.green,
+                    ),
+                  ],
                 ),
-              ),
-            ],
-          );
-        },
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: onOpenAccounts,
+                      icon: const Icon(Icons.account_balance_wallet_outlined),
+                      label: const Text('管理账户'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: onQuickTransfer,
+                      icon: const Icon(Icons.swap_horiz),
+                      label: const Text('内部转账 / 还信用卡'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '最近记录',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    TextButton(
+                      onPressed: onOpenTransactions,
+                      child: const Text('查看全部'),
+                    ),
+                  ],
+                ),
+                if (recent.isEmpty)
+                  const Card(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Center(child: Text('还没有流水，先创建账户再点击“记一笔”开始吧')),
+                    ),
+                  )
+                else
+                  Card(
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < recent.length; i++) ...[
+                          TransactionListTile(
+                            transaction: recent[i],
+                            onTap: recent[i].isValuationAdjust
+                                ? null
+                                : () => Navigator.of(context).push<bool>(
+                                    MaterialPageRoute(
+                                      builder: (_) => AddTransactionPage(
+                                        transaction: recent[i],
+                                      ),
+                                    ),
+                                  ),
+                          ),
+                          if (i < recent.length - 1) const Divider(height: 1),
+                        ],
+                      ],
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

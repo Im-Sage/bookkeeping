@@ -1,9 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/supabase/supabase_config.dart';
 import '../../../core/utils/file_io_service.dart';
+import '../../../core/utils/money_utils.dart';
+import '../../account/models/account_model.dart';
+import '../../account/pages/account_manage_page.dart';
+import '../../account/providers/account_provider.dart';
 import '../../category/pages/category_manage_page.dart';
-import '../../statistics/providers/statistics_provider.dart';
+import '../../category/providers/category_provider.dart';
 import '../../transaction/providers/transaction_provider.dart';
 import '../repositories/backup_repository.dart';
 
@@ -42,30 +47,60 @@ class _SettingsPageState extends State<SettingsPage> {
       );
       if (mounted && savedPath != null) _showMessage('备份文件保存成功');
     } catch (error) {
-      if (mounted) _showMessage('导出失败：$error', isError: true);
+      if (mounted) _showMessage('$error', isError: true);
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
   }
 
-  Future<void> _importBackup() async {
+  Future<void> _importLegacyBackup() async {
     try {
       final picked = await _fileIo.pickJsonFile();
       if (picked == null || !mounted) return;
-      final confirmed = await _confirm(
-        title: '导入旧版 JSON 备份？',
-        content: 'Phase 2 接入 Supabase 后将采用增量合并迁移（默认不改写活期账户余额）。当前阶段仅校验文件格式。',
-        confirmText: '校验文件',
+      final validated = _backupRepository.decodeAndValidateBytes(picked.bytes);
+      final userId = SupabaseConfig.client.auth.currentUser?.id;
+      if (userId == null) {
+        _showMessage('请先登录后再导入备份', isError: true);
+        return;
+      }
+
+      final accountProvider = context.read<AccountProvider>();
+      if (accountProvider.accounts.isEmpty) {
+        await accountProvider.load();
+      }
+      if (!mounted) return;
+
+      final options = await showDialog<({String? accountId, bool recalc})>(
+        context: context,
+        builder: (_) => _LegacyMigrationDialog(
+          fileName: picked.name,
+          backup: validated,
+        ),
       );
-      if (!confirmed || !mounted) return;
+      if (options == null || !mounted) return;
+
       setState(() => _isBusy = true);
-      await _backupRepository.importBackupBytes(picked.bytes);
-      await _refreshData();
-      if (mounted) _showMessage('备份导入成功');
+      final result = await _backupRepository.importLegacyBackup(
+        backup: validated,
+        userId: userId,
+        defaultAccountId: options.accountId,
+        recalculateBalance: options.recalc,
+      );
+      await _refreshAll();
+      if (mounted) {
+        final balanceNote = options.recalc
+            ? '，活期余额调整 ${formatAmount(result.balanceDeltaCents, signed: true)}'
+            : '，活期余额保持不变';
+        _showMessage(
+          '迁移完成：分类新增 ${result.categoriesInserted} / 复用 ${result.categoriesReused}，'
+          '流水新增 ${result.transactionsInserted} / 跳过重复 ${result.transactionsSkipped}'
+          '$balanceNote',
+        );
+      }
     } on BackupFormatException catch (error) {
       if (mounted) _showMessage('备份格式错误：${error.message}', isError: true);
     } catch (error) {
-      if (mounted) _showMessage('$error', isError: true);
+      if (mounted) _showMessage('导入失败：$error', isError: true);
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
@@ -74,12 +109,24 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _signOut() async {
     final onSignOut = widget.onSignOut;
     if (onSignOut == null) return;
-    final confirmed = await _confirm(
-      title: '退出登录？',
-      content: '退出后需重新输入邮箱与密码以访问云端资产数据。',
-      confirmText: '退出登录',
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('退出登录？'),
+        content: const Text('退出后需重新输入邮箱与密码以访问云端资产数据。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('退出登录'),
+          ),
+        ],
+      ),
     );
-    if (!confirmed || !mounted) return;
+    if (confirmed != true || !mounted) return;
     setState(() => _isBusy = true);
     try {
       await onSignOut();
@@ -90,36 +137,12 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  Future<void> _refreshData() async {
+  Future<void> _refreshAll() async {
     await Future.wait([
+      context.read<CategoryProvider>().load(),
+      context.read<AccountProvider>().load(),
       context.read<TransactionProvider>().loadAll(),
-      context.read<StatisticsProvider>().load(),
     ]);
-  }
-
-  Future<bool> _confirm({
-    required String title,
-    required String content,
-    required String confirmText,
-  }) async {
-    return await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: Text(title),
-            content: Text(content),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: Text(confirmText),
-              ),
-            ],
-          ),
-        ) ??
-        false;
   }
 
   void _showMessage(String message, {bool isError = false}) {
@@ -127,6 +150,7 @@ class _SettingsPageState extends State<SettingsPage> {
       SnackBar(
         content: Text(message),
         backgroundColor: isError ? Theme.of(context).colorScheme.error : null,
+        duration: const Duration(seconds: 4),
       ),
     );
   }
@@ -149,7 +173,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ListTile(
               leading: const CircleAvatar(child: Icon(Icons.person_outline)),
               title: Text(widget.userEmail!),
-              subtitle: const Text('Supabase 实时同步已就绪（数据读写将在 Phase 2 接入）'),
+              subtitle: const Text('Supabase Realtime 双向同步已启用'),
             ),
             if (widget.onSignOut != null)
               ListTile(
@@ -195,36 +219,185 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Text('数据与分类', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: Text('基础配置', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+          ListTile(
+            enabled: !_isBusy,
+            leading: const Icon(Icons.account_balance_wallet_outlined),
+            title: const Text('账户管理'),
+            subtitle: const Text('活期现金流、定期存款、银行理财、短期负债'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(builder: (_) => const AccountManagePage()),
+            ),
           ),
           ListTile(
             enabled: !_isBusy,
             leading: const Icon(Icons.category_outlined),
             title: const Text('分类管理'),
-            subtitle: const Text('Phase 2 接入 Supabase 云端分类管理'),
+            subtitle: const Text('新增、修改、排序或停用收支分类'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push<void>(
               MaterialPageRoute(builder: (_) => const CategoryManagePage()),
             ),
           ),
-          ListTile(
-            enabled: !_isBusy,
-            leading: const Icon(Icons.upload_file_outlined),
-            title: const Text('导出 JSON / CSV 备份'),
-            subtitle: const Text('已统一使用全平台 file_selector（Phase 4 接入云端数据）'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: _exportBackup,
+          const Divider(),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Text('数据迁移与备份', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
           ListTile(
             enabled: !_isBusy,
             leading: const Icon(Icons.download_outlined),
             title: const Text('导入旧版 JSON 备份'),
-            subtitle: const Text('使用 file_selector 选择并校验旧版备份文件'),
+            subtitle: const Text('增量合并至 Supabase，自动去重分类与流水'),
             trailing: const Icon(Icons.chevron_right),
-            onTap: _importBackup,
+            onTap: _importLegacyBackup,
+          ),
+          ListTile(
+            enabled: !_isBusy,
+            leading: const Icon(Icons.upload_file_outlined),
+            title: const Text('导出 JSON / CSV 备份'),
+            subtitle: const Text('Phase 4 接入新版全量云端数据导出'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _exportBackup,
           ),
         ],
       ),
+    );
+  }
+}
+
+class _LegacyMigrationDialog extends StatefulWidget {
+  const _LegacyMigrationDialog({
+    required this.fileName,
+    required this.backup,
+  });
+
+  final String fileName;
+  final ValidatedLegacyBackup backup;
+
+  @override
+  State<_LegacyMigrationDialog> createState() => _LegacyMigrationDialogState();
+}
+
+class _LegacyMigrationDialogState extends State<_LegacyMigrationDialog> {
+  String? _selectedAccountId;
+  bool _recalculateBalance = false;
+  bool _creatingAccount = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final checking = context.read<AccountProvider>().checkingAccounts;
+    _selectedAccountId = checking.firstOrNull?.id;
+  }
+
+  Future<void> _createDefaultChecking() async {
+    setState(() => _creatingAccount = true);
+    final result = await context.read<AccountProvider>().create(
+      name: '历史迁移活期账户',
+      type: AccountTypes.cashChecking,
+      balanceCents: 0,
+      isLiquid: true,
+    );
+    if (!mounted) return;
+    setState(() {
+      _creatingAccount = false;
+      if (result.account != null) _selectedAccountId = result.account!.id;
+    });
+    if (result.error != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(result.error!)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final checkingAccounts = context.watch<AccountProvider>().checkingAccounts;
+    final needsAccount = widget.backup.transactions.isNotEmpty;
+    final earliest = widget.backup.earliestOccurredAt;
+    final latest = widget.backup.latestOccurredAt;
+
+    return AlertDialog(
+      title: const Text('确认增量迁移旧版备份'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('文件：${widget.fileName}'),
+              const SizedBox(height: 8),
+              Text(
+                '• 分类：${widget.backup.categories.length} 条（同名未删分类自动复用）\n'
+                '• 有效流水：${widget.backup.activeTransactionCount} 条\n'
+                '• 已删流水：${widget.backup.deletedTransactionCount} 条（保留软删除状态）'
+                '${earliest != null && latest != null ? '\n• 时间跨度：${formatDate(earliest)} ~ ${formatDate(latest)}' : ''}',
+              ),
+              if (needsAccount) ...[
+                const SizedBox(height: 16),
+                if (checkingAccounts.isEmpty)
+                  OutlinedButton.icon(
+                    onPressed: _creatingAccount
+                        ? null
+                        : _createDefaultChecking,
+                    icon: const Icon(Icons.add),
+                    label: Text(
+                      _creatingAccount ? '创建中…' : '新建默认活期账户（余额 ¥0.00）',
+                    ),
+                  )
+                else
+                  DropdownButtonFormField<String>(
+                    initialValue:
+                        checkingAccounts.any((a) => a.id == _selectedAccountId)
+                        ? _selectedAccountId
+                        : checkingAccounts.first.id,
+                    decoration: const InputDecoration(labelText: '挂载到活期账户'),
+                    items: [
+                      for (final account in checkingAccounts)
+                        DropdownMenuItem(
+                          value: account.id,
+                          child: Text(
+                            '${account.displayName} (${formatAmount(account.balanceCents)})',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => _selectedAccountId = value),
+                  ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('按历史有效流水重算该账户余额'),
+                  subtitle: const Text('默认关闭：仅导入流水，不改写已核对好的银行余额。'),
+                  value: _recalculateBalance,
+                  onChanged: (value) =>
+                      setState(() => _recalculateBalance = value),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: needsAccount && _selectedAccountId == null
+              ? null
+              : () => Navigator.pop(context, (
+                  accountId: _selectedAccountId,
+                  recalc: _recalculateBalance,
+                )),
+          child: const Text('开始增量迁移'),
+        ),
+      ],
     );
   }
 }

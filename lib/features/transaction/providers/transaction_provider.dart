@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 
-import '../models/transaction_model.dart';
 import '../models/transaction_filter.dart';
+import '../models/transaction_model.dart';
 import '../repositories/transaction_repository.dart';
 
 class TransactionProvider extends ChangeNotifier {
@@ -24,6 +24,21 @@ class TransactionProvider extends ChangeNotifier {
     expenseCents: 0,
   );
 
+  void reset() {
+    summary = null;
+    recentTransactions = const [];
+    allTransactions = const [];
+    error = null;
+    isLoading = false;
+    isSaving = false;
+    filterSummary = const FilterSummary(incomeCents: 0, expenseCents: 0);
+    filter = TransactionFilter(
+      startDate: DateTime(DateTime.now().year, DateTime.now().month),
+      endDate: DateTime(DateTime.now().year, DateTime.now().month + 1),
+    );
+    notifyListeners();
+  }
+
   Future<void> loadAll() async {
     isLoading = true;
     error = null;
@@ -32,11 +47,13 @@ class TransactionProvider extends ChangeNotifier {
       final results = await Future.wait<Object>([
         _repository.getSummary(),
         _repository.getRecent(),
-        _repository.getAll(),
+        _repository.getTransactionsByFilter(filter),
+        _repository.getSummaryByFilter(filter),
       ]);
       summary = results[0] as TransactionSummary;
       recentTransactions = results[1] as List<TransactionModel>;
       allTransactions = results[2] as List<TransactionModel>;
+      filterSummary = results[3] as FilterSummary;
     } catch (caught) {
       error = caught;
     } finally {
@@ -75,42 +92,40 @@ class TransactionProvider extends ChangeNotifier {
       return error == null;
     } catch (caught) {
       error = caught;
-      notifyListeners();
       return false;
     } finally {
       isSaving = false;
       notifyListeners();
-    }
-  }
-
-  Future<bool> deleteTransaction(int id) async {
-    error = null;
-    try {
-      await _repository.delete(id);
-      await loadAll();
-      await applyFilter(filter);
-      return error == null;
-    } catch (caught) {
-      error = caught;
-      notifyListeners();
-      return false;
     }
   }
 
   Future<bool> updateTransaction(TransactionModel transaction) async {
     isSaving = true;
+    error = null;
     notifyListeners();
     try {
       await _repository.updateTransaction(transaction);
       await loadAll();
-      await applyFilter(filter);
-      return true;
+      return error == null;
     } catch (caught) {
       error = caught;
       return false;
     } finally {
       isSaving = false;
       notifyListeners();
+    }
+  }
+
+  Future<bool> deleteTransaction(String id) async {
+    error = null;
+    try {
+      await _repository.delete(id);
+      await loadAll();
+      return error == null;
+    } catch (caught) {
+      error = caught;
+      notifyListeners();
+      return false;
     }
   }
 }

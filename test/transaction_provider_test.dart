@@ -1,3 +1,4 @@
+import 'package:bookkeeping/features/transaction/models/transaction_filter.dart';
 import 'package:bookkeeping/features/transaction/models/transaction_model.dart';
 import 'package:bookkeeping/features/transaction/providers/transaction_provider.dart';
 import 'package:bookkeeping/features/transaction/repositories/transaction_repository.dart';
@@ -7,42 +8,60 @@ class _FakeTransactionRepository extends TransactionRepository {
   final List<TransactionModel> items = [];
 
   @override
-  Future<int> add(TransactionModel transaction) async {
-    items.add(transaction);
-    return items.length;
+  Future<String> add(TransactionModel transaction) async {
+    final id = 'tx-${items.length + 1}';
+    items.add(
+      TransactionModel(
+        id: id,
+        type: transaction.type,
+        categoryId: transaction.categoryId,
+        fromAccountId: transaction.fromAccountId,
+        toAccountId: transaction.toAccountId,
+        amountCents: transaction.amountCents,
+        note: transaction.note,
+        occurredAt: transaction.occurredAt,
+        createdAt: transaction.createdAt,
+        updatedAt: transaction.updatedAt,
+      ),
+    );
+    return id;
   }
 
   @override
-  Future<int> delete(int id) async {
+  Future<void> delete(String id) async {
     items.removeWhere((item) => item.id == id);
-    return 1;
   }
-
-  @override
-  Future<List<TransactionModel>> getAll() async => List.of(items);
 
   @override
   Future<List<TransactionModel>> getRecent({int limit = 5}) async =>
       items.take(limit).toList();
 
   @override
+  Future<List<TransactionModel>> getTransactionsByFilter(
+    TransactionFilter filter,
+  ) async => List.of(items);
+
+  @override
+  Future<FilterSummary> getSummaryByFilter(TransactionFilter filter) async =>
+      TransactionRepository.summarizeIncomeExpenseRows(
+        items.map((item) => {'type': item.type, 'amount_cents': item.amountCents}),
+      );
+
+  @override
   Future<TransactionSummary> getSummary({DateTime? now}) async {
-    final expense = items
-        .where((item) => item.isExpense)
-        .fold(0, (total, item) => total + item.amountCents);
-    final income = items
-        .where((item) => !item.isExpense)
-        .fold(0, (total, item) => total + item.amountCents);
+    final summary = TransactionRepository.summarizeIncomeExpenseRows(
+      items.map((item) => {'type': item.type, 'amount_cents': item.amountCents}),
+    );
     return TransactionSummary(
-      todayExpenseCents: expense,
-      monthExpenseCents: expense,
-      monthIncomeCents: income,
+      todayExpenseCents: summary.expenseCents,
+      monthExpenseCents: summary.expenseCents,
+      monthIncomeCents: summary.incomeCents,
     );
   }
 }
 
 void main() {
-  test('adding a transaction refreshes summary and lists', () async {
+  test('adding a transaction refreshes summary, lists and filter summary', () async {
     final repository = _FakeTransactionRepository();
     final provider = TransactionProvider(repository: repository);
     final now = DateTime(2026, 7, 11, 14, 30);
@@ -50,7 +69,8 @@ void main() {
     final saved = await provider.addTransaction(
       TransactionModel(
         type: 'expense',
-        categoryId: 1,
+        categoryId: 'cat-1',
+        fromAccountId: 'acc-1',
         amountCents: 1250,
         occurredAt: now,
         createdAt: now,
@@ -60,6 +80,7 @@ void main() {
 
     expect(saved, isTrue);
     expect(provider.summary?.todayExpenseCents, 1250);
+    expect(provider.filterSummary.expenseCents, 1250);
     expect(provider.recentTransactions, hasLength(1));
     expect(provider.allTransactions, hasLength(1));
     expect(provider.isSaving, isFalse);

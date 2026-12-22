@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'core/supabase/supabase_config.dart';
+import 'features/account/providers/account_provider.dart';
 import 'features/auth/widgets/auth_gate.dart';
 import 'features/category/providers/category_provider.dart';
 import 'features/statistics/providers/statistics_provider.dart';
@@ -30,9 +31,10 @@ class _BookkeepingAppState extends State<BookkeepingApp> {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
+        ChangeNotifierProvider(create: (_) => CategoryProvider()),
+        ChangeNotifierProvider(create: (_) => AccountProvider()),
         ChangeNotifierProvider(create: (_) => TransactionProvider()),
         ChangeNotifierProvider(create: (_) => StatisticsProvider()),
-        ChangeNotifierProvider(create: (_) => CategoryProvider()),
       ],
       child: MaterialApp(
         title: '轻账本',

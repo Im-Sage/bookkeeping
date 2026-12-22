@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../../shared/widgets/empty_state.dart';
 import '../models/category_model.dart';
 import '../providers/category_provider.dart';
 
 class CategoryManagePage extends StatefulWidget {
   const CategoryManagePage({super.key});
+
   @override
   State<CategoryManagePage> createState() => _CategoryManagePageState();
 }
@@ -13,6 +15,7 @@ class CategoryManagePage extends StatefulWidget {
 class _CategoryManagePageState extends State<CategoryManagePage>
     with SingleTickerProviderStateMixin {
   late final TabController _tabs;
+
   @override
   void initState() {
     super.initState();
@@ -87,13 +90,31 @@ class _CategoryManagePageState extends State<CategoryManagePage>
       ),
     );
     if (yes == true && mounted) {
-      await context.read<CategoryProvider>().delete(item);
+      final error = await context.read<CategoryProvider>().delete(item);
+      if (error != null && mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error)));
+      }
+    }
+  }
+
+  Future<void> _move(String type, int from, int to) async {
+    final error = await context.read<CategoryProvider>().move(type, from, to);
+    if (error != null && mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error)));
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<CategoryProvider>();
+    final showLoader =
+        provider.isLoading &&
+        provider.expense.isEmpty &&
+        provider.income.isEmpty;
     return Scaffold(
       appBar: AppBar(
         title: const Text('分类管理'),
@@ -105,8 +126,20 @@ class _CategoryManagePageState extends State<CategoryManagePage>
           ],
         ),
       ),
-      body: provider.isLoading && provider.expense.isEmpty
+      body: showLoader
           ? const Center(child: CircularProgressIndicator())
+          : provider.error != null &&
+                provider.expense.isEmpty &&
+                provider.income.isEmpty
+          ? EmptyState(
+              icon: Icons.error_outline,
+              title: '分类加载失败',
+              subtitle: '${provider.error}',
+              action: FilledButton(
+                onPressed: provider.load,
+                child: const Text('重试'),
+              ),
+            )
           : TabBarView(
               controller: _tabs,
               children: [_list(provider, 'expense'), _list(provider, 'income')],
@@ -121,42 +154,51 @@ class _CategoryManagePageState extends State<CategoryManagePage>
 
   Widget _list(CategoryProvider provider, String type) {
     final items = provider.byType(type);
-    if (items.isEmpty) return const Center(child: Text('暂无分类，请点击下方按钮创建'));
-    return ListView.separated(
-      padding: const EdgeInsets.only(bottom: 90),
-      itemCount: items.length,
-      separatorBuilder: (_, _) => const Divider(height: 1),
-      itemBuilder: (context, index) {
-        final item = items[index];
-        return ListTile(
-          title: Text(item.name),
-          leading: CircleAvatar(child: Text('${index + 1}')),
-          onTap: () => _edit(item: item, type: type),
-          trailing: Wrap(
-            children: [
-              IconButton(
-                onPressed: index == 0
-                    ? null
-                    : () => provider.move(type, index, index - 1),
-                icon: const Icon(Icons.arrow_upward),
-                tooltip: '上移',
-              ),
-              IconButton(
-                onPressed: index == items.length - 1
-                    ? null
-                    : () => provider.move(type, index, index + 1),
-                icon: const Icon(Icons.arrow_downward),
-                tooltip: '下移',
-              ),
-              IconButton(
-                onPressed: () => _delete(item),
-                icon: const Icon(Icons.delete_outline),
-                tooltip: '删除',
-              ),
-            ],
-          ),
-        );
-      },
+    if (items.isEmpty) {
+      return const EmptyState(
+        icon: Icons.category_outlined,
+        title: '暂无分类',
+        subtitle: '点击右下角“新增分类”创建。',
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: provider.load,
+      child: ListView.separated(
+        padding: const EdgeInsets.only(bottom: 90),
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const Divider(height: 1),
+        itemBuilder: (context, index) {
+          final item = items[index];
+          return ListTile(
+            title: Text(item.name),
+            leading: CircleAvatar(child: Text('${index + 1}')),
+            onTap: () => _edit(item: item, type: type),
+            trailing: Wrap(
+              children: [
+                IconButton(
+                  onPressed: index == 0
+                      ? null
+                      : () => _move(type, index, index - 1),
+                  icon: const Icon(Icons.arrow_upward),
+                  tooltip: '上移',
+                ),
+                IconButton(
+                  onPressed: index == items.length - 1
+                      ? null
+                      : () => _move(type, index, index + 1),
+                  icon: const Icon(Icons.arrow_downward),
+                  tooltip: '下移',
+                ),
+                IconButton(
+                  onPressed: () => _delete(item),
+                  icon: const Icon(Icons.delete_outline),
+                  tooltip: '删除',
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }
