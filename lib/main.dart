@@ -7,6 +7,7 @@ import 'features/auth/widgets/auth_gate.dart';
 import 'features/category/providers/category_provider.dart';
 import 'features/statistics/providers/statistics_provider.dart';
 import 'features/transaction/providers/transaction_provider.dart';
+import 'features/wealth/providers/wealth_provider.dart';
 import 'shared/themes/app_theme.dart';
 
 Future<void> main() async {
@@ -34,6 +35,7 @@ class _BookkeepingAppState extends State<BookkeepingApp> {
         ChangeNotifierProvider(create: (_) => CategoryProvider()),
         ChangeNotifierProvider(create: (_) => AccountProvider()),
         ChangeNotifierProvider(create: (_) => TransactionProvider()),
+        ChangeNotifierProvider(create: (_) => WealthProvider()),
         ChangeNotifierProvider(create: (_) => StatisticsProvider()),
       ],
       child: MaterialApp(

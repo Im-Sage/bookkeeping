@@ -15,6 +15,8 @@ import '../../transaction/models/transaction_model.dart';
 import '../../transaction/pages/add_transaction_page.dart';
 import '../../transaction/pages/transaction_list_page.dart';
 import '../../transaction/providers/transaction_provider.dart';
+import '../../wealth/pages/wealth_page.dart';
+import '../../wealth/providers/wealth_provider.dart';
 
 /// Top-level adaptive workspace shell with Supabase Realtime synchronization.
 class AppShellPage extends StatefulWidget {
@@ -56,6 +58,7 @@ class _AppShellPageState extends State<AppShellPage> {
     final categoryProvider = context.read<CategoryProvider>();
     final accountProvider = context.read<AccountProvider>();
     final txProvider = context.read<TransactionProvider>();
+    final wealthProvider = context.read<WealthProvider>();
     try {
       await SupabaseConfig.client.rpc('seed_default_categories');
     } catch (error) {
@@ -66,6 +69,7 @@ class _AppShellPageState extends State<AppShellPage> {
       categoryProvider.load(),
       accountProvider.load(),
       txProvider.loadAll(),
+      wealthProvider.load(),
     ]);
     final userId = SupabaseConfig.client.auth.currentUser?.id;
     if (userId != null && mounted) {
@@ -80,6 +84,9 @@ class _AppShellPageState extends State<AppShellPage> {
         onTransactionsChanged: () {
           if (mounted) context.read<TransactionProvider>().loadAll();
         },
+        onWealthHoldingsChanged: () {
+          if (mounted) context.read<WealthProvider>().load();
+        },
       );
     }
   }
@@ -90,6 +97,7 @@ class _AppShellPageState extends State<AppShellPage> {
     context.read<CategoryProvider>().reset();
     context.read<AccountProvider>().reset();
     context.read<TransactionProvider>().reset();
+    context.read<WealthProvider>().reset();
     await widget.onSignOut();
   }
 
@@ -128,21 +136,7 @@ class _AppShellPageState extends State<AppShellPage> {
         label: '理财',
         icon: Icons.savings_outlined,
         selectedIcon: Icons.savings_rounded,
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text('存款与理财')),
-          body: EmptyState(
-            icon: Icons.savings_outlined,
-            title: '存款与理财模块将在 Phase 3 接入',
-            subtitle: '现在可先在“账户管理”中创建定期存款 / 银行理财账户。',
-            action: FilledButton.icon(
-              onPressed: () => Navigator.of(context).push<void>(
-                MaterialPageRoute(builder: (_) => const AccountManagePage()),
-              ),
-              icon: const Icon(Icons.account_balance_wallet_outlined),
-              label: const Text('前往账户管理'),
-            ),
-          ),
-        ),
+        builder: (_) => const WealthPage(),
       ),
       ShellDestination(
         label: '统计',
@@ -196,7 +190,13 @@ class _OverviewTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final accountProvider = context.watch<AccountProvider>();
     final txProvider = context.watch<TransactionProvider>();
+    final wealthProvider = context.watch<WealthProvider>();
     final snapshot = accountProvider.balanceSnapshot;
+    final accruedInterest = wealthProvider.includeAccruedInterest
+        ? wealthProvider.totalAccruedInterestCents()
+        : 0;
+    final displayTotalAssets = snapshot.totalAssetsCents + accruedInterest;
+    final displayNetWorth = snapshot.netWorthCents + accruedInterest;
     final monthBalance = txProvider.summary?.monthBalanceCents ?? 0;
     final monthIncome = txProvider.summary?.monthIncomeCents ?? 0;
     final monthExpense = txProvider.summary?.monthExpenseCents ?? 0;
@@ -269,18 +269,22 @@ class _OverviewTab extends StatelessWidget {
                   childAspectRatio: crossAxisCount == 4 ? 1.5 : 1.4,
                   children: [
                     MetricCard(
-                      label: '总资产',
-                      value: formatAmount(snapshot.totalAssetsCents),
-                      subtitle: '${accountProvider.accounts.length} 个活跃账户',
+                      label: wealthProvider.includeAccruedInterest
+                          ? '总资产（含预估利息）'
+                          : '总资产',
+                      value: formatAmount(displayTotalAssets),
+                      subtitle: wealthProvider.includeAccruedInterest
+                          ? '含定存应计 ${formatAmount(accruedInterest, signed: true)}'
+                          : '${accountProvider.accounts.length} 个活跃账户',
                       icon: Icons.account_balance_outlined,
                     ),
                     MetricCard(
                       label: '净资产',
-                      value: formatAmount(snapshot.netWorthCents),
+                      value: formatAmount(displayNetWorth),
                       subtitle:
                           '待还负债 ${formatAmount(snapshot.totalLiabilitiesCents)}',
                       icon: Icons.trending_up_outlined,
-                      valueColor: snapshot.netWorthCents < 0
+                      valueColor: displayNetWorth < 0
                           ? Colors.red
                           : Theme.of(context).colorScheme.primary,
                     ),

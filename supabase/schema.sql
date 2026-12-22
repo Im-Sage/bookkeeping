@@ -976,6 +976,33 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.soft_delete_wealth_holding(
+  p_holding_id UUID
+)
+RETURNS public.wealth_holdings
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  v_user_id UUID := public._require_auth_user();
+  v_deleted public.wealth_holdings%ROWTYPE;
+BEGIN
+  UPDATE public.wealth_holdings
+  SET is_deleted = true
+  WHERE id = p_holding_id
+    AND user_id = v_user_id
+    AND is_deleted = false
+  RETURNING * INTO v_deleted;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Wealth holding not found or already deleted';
+  END IF;
+
+  PERFORM public._sync_wealth_account_balance(v_user_id, v_deleted.account_id);
+  RETURN v_deleted;
+END;
+$$;
+
 -- ----------------------------------------------------------------------------
 -- 9. Legacy JSON backup incremental migration RPC (ready for Phase 2)
 --
@@ -1287,6 +1314,7 @@ GRANT EXECUTE ON FUNCTION public.soft_delete_transaction(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.upsert_wealth_holding(UUID, TEXT, TEXT, BIGINT, BIGINT, UUID, INT, DATE, DATE, TEXT, UUID, TIMESTAMPTZ) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.redeem_wealth_holding(UUID, BIGINT, UUID, TIMESTAMPTZ, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.calibrate_wealth_holdings(JSONB, TIMESTAMPTZ) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.soft_delete_wealth_holding(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.import_legacy_backup(JSONB, JSONB, UUID, BOOLEAN) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.record_daily_asset_snapshot(DATE) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.record_all_users_daily_asset_snapshots(DATE) TO service_role;
