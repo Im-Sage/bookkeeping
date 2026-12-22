@@ -1,0 +1,34 @@
+name: Daily Asset Snapshot & Supabase Keep-Alive
+
+# Runs every day at 00:05 Beijing Time (16:05 UTC).
+# Also supports manual triggering from GitHub Actions UI.
+#
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   - SUPABASE_URL:              e.g. https://<project-ref>.supabase.co
+#   - SUPABASE_SERVICE_ROLE_KEY: secret/service_role key (NEVER commit to client code!)
+on:
+  schedule:
+    - cron: '5 16 * * *'
+  workflow_dispatch:
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record daily asset snapshots for all active users
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            echo "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY secret."
+            exit 1
+          fi
+          curl --silent --show-error --fail-with-body \
+            -X POST "${SUPABASE_URL%/}/rest/v1/rpc/record_all_users_daily_asset_snapshots" \
+            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Content-Type: application/json" \
+            -d '{}'
+          echo ""
+          echo "Daily snapshot completed."

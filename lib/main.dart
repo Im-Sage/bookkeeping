@@ -5,6 +5,7 @@ import 'core/supabase/supabase_config.dart';
 import 'features/account/providers/account_provider.dart';
 import 'features/auth/widgets/auth_gate.dart';
 import 'features/category/providers/category_provider.dart';
+import 'features/dashboard/providers/dashboard_provider.dart';
 import 'features/statistics/providers/statistics_provider.dart';
 import 'features/transaction/providers/transaction_provider.dart';
 import 'features/wealth/providers/wealth_provider.dart';
@@ -36,6 +37,7 @@ class _BookkeepingAppState extends State<BookkeepingApp> {
         ChangeNotifierProvider(create: (_) => AccountProvider()),
         ChangeNotifierProvider(create: (_) => TransactionProvider()),
         ChangeNotifierProvider(create: (_) => WealthProvider()),
+        ChangeNotifierProvider(create: (_) => DashboardProvider()),
         ChangeNotifierProvider(create: (_) => StatisticsProvider()),
       ],
       child: MaterialApp(

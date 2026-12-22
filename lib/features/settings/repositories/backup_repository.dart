@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/supabase/supabase_config.dart';
+import '../../../core/utils/money_utils.dart';
 import '../../../core/utils/uuid_v5.dart';
 
 class BackupFormatException implements Exception {
@@ -41,10 +43,17 @@ class LegacyMigrationResult {
 }
 
 class BackupExport {
-  const BackupExport({required this.fileName, required this.bytes});
+  const BackupExport({
+    required this.fileName,
+    required this.bytes,
+    required this.mimeType,
+    required this.extension,
+  });
 
   final String fileName;
   final Uint8List bytes;
+  final String mimeType;
+  final String extension;
 }
 
 class ValidatedLegacyBackup {
@@ -56,8 +65,9 @@ class ValidatedLegacyBackup {
   final List<Map<String, Object?>> categories;
   final List<Map<String, Object?>> transactions;
 
-  int get activeTransactionCount =>
-      transactions.where((item) => (item['is_deleted'] as int? ?? 0) == 0).length;
+  int get activeTransactionCount => transactions
+      .where((item) => (item['is_deleted'] as int? ?? 0) == 0)
+      .length;
 
   int get deletedTransactionCount =>
       transactions.length - activeTransactionCount;
@@ -81,8 +91,8 @@ class ValidatedLegacyBackup {
   }
 }
 
-/// Validates legacy `bookkeeping_backup_*.json` files and migrates them
-/// incrementally into Supabase via the atomic `import_legacy_backup` RPC.
+/// Handles legacy `bookkeeping_backup_*.json` incremental migration and full
+/// cloud JSON / CSV backup exports via Supabase + `file_selector`.
 class BackupRepository {
   BackupRepository({this._client});
 
@@ -90,9 +100,120 @@ class BackupRepository {
 
   SupabaseClient get _db => _client ?? SupabaseConfig.client;
 
-  Future<BackupExport> createBackup() => Future.error(
-    StateError('新版全量 JSON / CSV 云端备份导出将在 Phase 4 提供。'),
-  );
+  /// Exports all 5 Supabase tables into a versioned full JSON backup.
+  Future<BackupExport> createBackup() async {
+    final results = await Future.wait([
+      _db.from('categories').select().order('created_at', ascending: true),
+      _db.from('accounts').select().order('created_at', ascending: true),
+      _db.from('transactions').select().order('occurred_at', ascending: true),
+      _db.from('wealth_holdings').select().order('created_at', ascending: true),
+      _db.from('asset_snapshots').select().order('snapshot_date', ascending: true),
+    ]);
+    final exportedAt = DateTime.now();
+    final content = buildFullCloudJsonContent(
+      exportedAt: exportedAt,
+      categories: results[0],
+      accounts: results[1],
+      transactions: results[2],
+      wealthHoldings: results[3],
+      assetSnapshots: results[4],
+    );
+    final timestamp = DateFormat('yyyyMMdd_HHmmss').format(exportedAt);
+    return BackupExport(
+      fileName: 'light_bookkeeping_full_$timestamp.json',
+      bytes: Uint8List.fromList(utf8.encode(content)),
+      mimeType: 'application/json',
+      extension: 'json',
+    );
+  }
+
+  /// Exports all cloud transactions to UTF-8 BOM CSV (Excel friendly).
+  Future<BackupExport> createTransactionsCsv() async {
+    final rows = await _db
+        .from('transactions')
+        .select(
+          'id, occurred_at, type, amount_cents, direction, note, is_deleted, '
+          'category:categories!category_id(name), '
+          'from_account:accounts!from_account_id(name, bank_name), '
+          'to_account:accounts!to_account_id(name, bank_name)',
+        )
+        .order('occurred_at', ascending: false);
+
+    final csv = buildTransactionsCsvContent(rows);
+    final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
+    return BackupExport(
+      fileName: 'light_bookkeeping_transactions_$timestamp.csv',
+      bytes: Uint8List.fromList(utf8.encode(csv)),
+      mimeType: 'text/csv',
+      extension: 'csv',
+    );
+  }
+
+  static String buildFullCloudJsonContent({
+    required DateTime exportedAt,
+    required List<Map<String, dynamic>> categories,
+    required List<Map<String, dynamic>> accounts,
+    required List<Map<String, dynamic>> transactions,
+    required List<Map<String, dynamic>> wealthHoldings,
+    required List<Map<String, dynamic>> assetSnapshots,
+  }) => const JsonEncoder.withIndent('  ').convert({
+    'schema_version': '2.0.0',
+    'exported_at': exportedAt.toUtc().toIso8601String(),
+    'tables': {
+      'categories': categories,
+      'accounts': accounts,
+      'transactions': transactions,
+      'wealth_holdings': wealthHoldings,
+      'asset_snapshots': assetSnapshots,
+    },
+  });
+
+  static String buildTransactionsCsvContent(
+    Iterable<Map<String, dynamic>> rows,
+  ) {
+    String escapeCsv(Object? raw) {
+      final text = (raw ?? '').toString();
+      if (text.contains(',') ||
+          text.contains('"') ||
+          text.contains('\n') ||
+          text.contains('\r')) {
+        return '"${text.replaceAll('"', '""')}"';
+      }
+      return text;
+    }
+
+    String formatAccount(Object? raw) {
+      if (raw is! Map) return '';
+      final name = (raw['name'] ?? '').toString();
+      final bank = (raw['bank_name'] ?? '').toString().trim();
+      return bank.isEmpty ? name : '$bank · $name';
+    }
+
+    final buffer = StringBuffer('\uFEFF');
+    buffer.writeln(
+      'id,occurred_at,type,category,from_account,to_account,amount_yuan,direction,note,is_deleted',
+    );
+    for (final row in rows) {
+      final category = row['category'];
+      final categoryName = category is Map ? category['name'] : '';
+      final amountCents = (row['amount_cents'] as num?)?.toInt() ?? 0;
+      buffer.writeln(
+        [
+          row['id'],
+          row['occurred_at'],
+          row['type'],
+          categoryName,
+          formatAccount(row['from_account']),
+          formatAccount(row['to_account']),
+          formatCentsPlain(amountCents),
+          row['direction'] ?? '',
+          row['note'] ?? '',
+          row['is_deleted'] ?? false,
+        ].map(escapeCsv).join(','),
+      );
+    }
+    return buffer.toString();
+  }
 
   /// Kept for backward compatibility with existing validation tests.
   Future<void> importBackupBytes(List<int> bytes) async {

@@ -9,7 +9,10 @@ import '../../account/pages/account_manage_page.dart';
 import '../../account/providers/account_provider.dart';
 import '../../category/pages/category_manage_page.dart';
 import '../../category/providers/category_provider.dart';
+import '../../dashboard/providers/dashboard_provider.dart';
+import '../../statistics/providers/statistics_provider.dart';
 import '../../transaction/providers/transaction_provider.dart';
+import '../../wealth/providers/wealth_provider.dart';
 import '../repositories/backup_repository.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -35,7 +38,7 @@ class _SettingsPageState extends State<SettingsPage> {
   final _fileIo = const FileIoService();
   bool _isBusy = false;
 
-  Future<void> _exportBackup() async {
+  Future<void> _exportJsonBackup() async {
     setState(() => _isBusy = true);
     try {
       final backup = await _backupRepository.createBackup();
@@ -43,11 +46,33 @@ class _SettingsPageState extends State<SettingsPage> {
       final savedPath = await _fileIo.saveFileBytes(
         fileName: backup.fileName,
         bytes: backup.bytes,
-        mimeType: 'application/json',
+        mimeType: backup.mimeType,
+        typeLabel: 'JSON',
+        extensions: [backup.extension],
       );
-      if (mounted && savedPath != null) _showMessage('备份文件保存成功');
+      if (mounted && savedPath != null) _showMessage('全量 JSON 备份已保存');
     } catch (error) {
-      if (mounted) _showMessage('$error', isError: true);
+      if (mounted) _showMessage('导出失败：$error', isError: true);
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _exportCsvBackup() async {
+    setState(() => _isBusy = true);
+    try {
+      final export = await _backupRepository.createTransactionsCsv();
+      if (!mounted) return;
+      final savedPath = await _fileIo.saveFileBytes(
+        fileName: export.fileName,
+        bytes: export.bytes,
+        mimeType: export.mimeType,
+        typeLabel: 'CSV',
+        extensions: [export.extension],
+      );
+      if (mounted && savedPath != null) _showMessage('交易流水 CSV 已保存');
+    } catch (error) {
+      if (mounted) _showMessage('导出失败：$error', isError: true);
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
@@ -142,6 +167,9 @@ class _SettingsPageState extends State<SettingsPage> {
       context.read<CategoryProvider>().load(),
       context.read<AccountProvider>().load(),
       context.read<TransactionProvider>().loadAll(),
+      context.read<WealthProvider>().load(),
+      context.read<DashboardProvider>().load(),
+      context.read<StatisticsProvider>().load(),
     ]);
   }
 
@@ -257,10 +285,18 @@ class _SettingsPageState extends State<SettingsPage> {
           ListTile(
             enabled: !_isBusy,
             leading: const Icon(Icons.upload_file_outlined),
-            title: const Text('导出 JSON / CSV 备份'),
-            subtitle: const Text('Phase 4 接入新版全量云端数据导出'),
+            title: const Text('导出全量 JSON 备份'),
+            subtitle: const Text('导出全部 5 张云端数据表（基于 file_selector）'),
             trailing: const Icon(Icons.chevron_right),
-            onTap: _exportBackup,
+            onTap: _exportJsonBackup,
+          ),
+          ListTile(
+            enabled: !_isBusy,
+            leading: const Icon(Icons.table_chart_outlined),
+            title: const Text('导出交易流水 CSV'),
+            subtitle: const Text('含 UTF-8 BOM，Excel 可直接打开中文不乱码'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _exportCsvBackup,
           ),
         ],
       ),
