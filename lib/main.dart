@@ -1,33 +1,50 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import 'features/transaction/pages/home_page.dart';
-import 'features/transaction/providers/transaction_provider.dart';
-import 'features/statistics/providers/statistics_provider.dart';
+import 'core/supabase/supabase_config.dart';
+import 'features/auth/widgets/auth_gate.dart';
 import 'features/category/providers/category_provider.dart';
+import 'features/statistics/providers/statistics_provider.dart';
+import 'features/transaction/providers/transaction_provider.dart';
 import 'shared/themes/app_theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const BookkeepingApp());
+  final initResult = await SupabaseConfig.initialize();
+  runApp(BookkeepingApp(initResult: initResult));
 }
 
-class BookkeepingApp extends StatelessWidget {
-  const BookkeepingApp({super.key});
+class BookkeepingApp extends StatefulWidget {
+  const BookkeepingApp({super.key, required this.initResult});
+
+  final SupabaseInitResult initResult;
+
+  @override
+  State<BookkeepingApp> createState() => _BookkeepingAppState();
+}
+
+class _BookkeepingAppState extends State<BookkeepingApp> {
+  ThemeMode _themeMode = ThemeMode.system;
 
   @override
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => TransactionProvider()..loadAll()),
+        ChangeNotifierProvider(create: (_) => TransactionProvider()),
         ChangeNotifierProvider(create: (_) => StatisticsProvider()),
         ChangeNotifierProvider(create: (_) => CategoryProvider()),
       ],
       child: MaterialApp(
-        title: '简易记账',
+        title: '轻账本',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.lightTheme,
-        home: const HomePage(),
+        darkTheme: AppTheme.darkTheme,
+        themeMode: _themeMode,
+        home: AuthGate(
+          initResult: widget.initResult,
+          themeMode: _themeMode,
+          onThemeModeChanged: (mode) => setState(() => _themeMode = mode),
+        ),
       ),
     );
   }

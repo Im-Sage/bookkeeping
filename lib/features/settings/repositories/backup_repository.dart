@@ -1,10 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:intl/intl.dart';
-
-import '../../../core/database/app_database.dart';
-
 class BackupFormatException implements Exception {
   const BackupFormatException(this.message);
   final String message;
@@ -13,51 +9,26 @@ class BackupFormatException implements Exception {
   String toString() => message;
 }
 
+/// Validates legacy `bookkeeping_backup_*.json` files and reserves the
+/// repository contract for Phase 2 Supabase migration & Phase 4 export.
 class BackupRepository {
-  BackupRepository({AppDatabase? appDatabase})
-    : _appDatabase = appDatabase ?? AppDatabase.instance;
+  BackupRepository();
 
-  final AppDatabase _appDatabase;
+  static const _notMigratedMessage =
+      '本地 SQLite 已移除，云端备份导出与旧版 JSON 迁移将在 Phase 2 / Phase 4 接入 Supabase。';
 
-  Future<BackupExport> createBackup() async {
-    final db = await _appDatabase.database;
-    final categories = await db.query('categories', orderBy: 'id ASC');
-    final transactions = await db.query('transactions', orderBy: 'id ASC');
-    final exportedAt = DateTime.now();
-    final content = const JsonEncoder.withIndent('  ').convert({
-      'app_version': '1.0.0',
-      'exported_at': exportedAt.toIso8601String(),
-      'categories': categories,
-      'transactions': transactions,
-    });
-    final timestamp = DateFormat('yyyyMMdd_HHmmss').format(exportedAt);
-    return BackupExport(
-      fileName: 'bookkeeping_backup_$timestamp.json',
-      bytes: Uint8List.fromList(utf8.encode(content)),
-    );
-  }
+  Future<BackupExport> createBackup() =>
+      Future.error(StateError(_notMigratedMessage));
 
   Future<void> importBackupBytes(List<int> bytes) async {
-    final backup = _validateBackup(utf8.decode(bytes));
-    final db = await _appDatabase.database;
-    await db.transaction((txn) async {
-      await txn.delete('transactions');
-      await txn.delete('categories');
-      for (final category in backup.categories) {
-        await txn.insert('categories', category);
-      }
-      for (final transaction in backup.transactions) {
-        await txn.insert('transactions', transaction);
-      }
-    });
+    validateLegacyBackup(utf8.decode(bytes));
+    throw StateError(_notMigratedMessage);
   }
 
-  Future<void> clearTransactions() async {
-    final db = await _appDatabase.database;
-    await db.transaction((txn) => txn.delete('transactions'));
-  }
+  Future<void> clearTransactions() =>
+      Future.error(StateError(_notMigratedMessage));
 
-  _ValidatedBackup _validateBackup(String source) {
+  ValidatedLegacyBackup validateLegacyBackup(String source) {
     Object? decoded;
     try {
       decoded = jsonDecode(source);
@@ -184,7 +155,10 @@ class BackupRepository {
         'is_deleted': isDeleted,
       });
     }
-    return _ValidatedBackup(categories: categories, transactions: transactions);
+    return ValidatedLegacyBackup(
+      categories: categories,
+      transactions: transactions,
+    );
   }
 
   bool _isIsoDate(Object? value) =>
@@ -198,8 +172,8 @@ class BackupExport {
   final Uint8List bytes;
 }
 
-class _ValidatedBackup {
-  const _ValidatedBackup({
+class ValidatedLegacyBackup {
+  const ValidatedLegacyBackup({
     required this.categories,
     required this.transactions,
   });

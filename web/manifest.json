@@ -1,6 +1,6 @@
 {
-    "name": "bookkeeping",
-    "short_name": "bookkeeping",
+    "name": "轻账本",
+    "short_name": "轻账本",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
