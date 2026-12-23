@@ -48,7 +48,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_categories_user_type_name_active
 -- Note: liability balance_cents stores a POSITIVE integer representing amount owed.
 -- Asset totals use non-liability accounts.balance_cents exclusively.
 -- For fixed_deposit and wealth_product accounts managed via wealth_holdings RPCs,
--- balance_cents is automatically synchronized to SUM(active holdings.current_value_cents).
+-- balance_cents is automatically synchronized to SUM(active/matured holdings.current_value_cents).
 CREATE TABLE IF NOT EXISTS public.accounts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -150,7 +150,7 @@ CREATE INDEX IF NOT EXISTS idx_wealth_holdings_user_account_active
 
 CREATE INDEX IF NOT EXISTS idx_wealth_holdings_user_maturity_active
   ON public.wealth_holdings (user_id, maturity_date)
-  WHERE is_deleted = false AND status = 'active';
+  WHERE is_deleted = false AND status IN ('active', 'matured');
 
 -- 2.5 asset_snapshots
 CREATE TABLE IF NOT EXISTS public.asset_snapshots (
@@ -345,7 +345,7 @@ END;
 $$;
 
 -- Keeps fixed_deposit / wealth_product account balance_cents strictly equal to
--- SUM(current_value_cents) of its active, non-deleted wealth_holdings rows.
+-- SUM(current_value_cents) of its active or matured (unredeemed) wealth_holdings rows.
 CREATE OR REPLACE FUNCTION public._sync_wealth_account_balance(
   p_user_id UUID,
   p_account_id UUID
@@ -380,13 +380,47 @@ BEGIN
   WHERE user_id = p_user_id
     AND account_id = p_account_id
     AND is_deleted = false
-    AND status = 'active';
+    AND status IN ('active', 'matured');
 
   UPDATE public.accounts
   SET balance_cents = v_total_cents
   WHERE id = p_account_id AND user_id = p_user_id;
 
   RETURN v_total_cents;
+END;
+$$;
+
+-- Rejects direct transaction mutations targeting wealth-managed accounts so
+-- accounts.balance_cents can never drift away from wealth_holdings.
+CREATE OR REPLACE FUNCTION public._assert_non_wealth_account(
+  p_user_id UUID,
+  p_account_id UUID
+)
+RETURNS VOID
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  v_account_type TEXT;
+BEGIN
+  IF p_account_id IS NULL THEN
+    RETURN;
+  END IF;
+
+  SELECT type
+  INTO v_account_type
+  FROM public.accounts
+  WHERE id = p_account_id
+    AND user_id = p_user_id
+    AND is_deleted = false;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Account not found or deleted: %', p_account_id;
+  END IF;
+
+  IF v_account_type IN ('fixed_deposit', 'wealth_product') THEN
+    RAISE EXCEPTION '定存/理财账户（%）余额由持仓自动维护，请前往「理财」页操作买入、赎回或批量校准', p_account_id;
+  END IF;
 END;
 $$;
 
@@ -480,11 +514,13 @@ BEGIN
     IF p_from_account_id IS NULL OR p_to_account_id IS NOT NULL THEN
       RAISE EXCEPTION 'expense requires from_account_id only';
     END IF;
+    PERFORM public._assert_non_wealth_account(v_user_id, p_from_account_id);
     PERFORM public._apply_account_effect(v_user_id, p_from_account_id, true, p_amount_cents, false);
   ELSIF p_type = 'income' THEN
     IF p_to_account_id IS NULL OR p_from_account_id IS NOT NULL THEN
       RAISE EXCEPTION 'income requires to_account_id only';
     END IF;
+    PERFORM public._assert_non_wealth_account(v_user_id, p_to_account_id);
     PERFORM public._apply_account_effect(v_user_id, p_to_account_id, false, p_amount_cents, false);
   ELSIF p_type = 'transfer' THEN
     IF p_category_id IS NOT NULL THEN
@@ -493,6 +529,8 @@ BEGIN
     IF p_from_account_id IS NULL OR p_to_account_id IS NULL OR p_from_account_id = p_to_account_id THEN
       RAISE EXCEPTION 'transfer requires two distinct accounts';
     END IF;
+    PERFORM public._assert_non_wealth_account(v_user_id, p_from_account_id);
+    PERFORM public._assert_non_wealth_account(v_user_id, p_to_account_id);
     -- Lock in deterministic UUID order to prevent deadlocks.
     IF p_from_account_id < p_to_account_id THEN
       PERFORM public._apply_account_effect(v_user_id, p_from_account_id, true, p_amount_cents, false);
@@ -599,6 +637,12 @@ BEGIN
     END IF;
   END IF;
 
+  -- Guard both old and new legs against directly modifying wealth-managed accounts.
+  PERFORM public._assert_non_wealth_account(v_user_id, v_old.from_account_id);
+  PERFORM public._assert_non_wealth_account(v_user_id, v_old.to_account_id);
+  PERFORM public._assert_non_wealth_account(v_user_id, p_from_account_id);
+  PERFORM public._assert_non_wealth_account(v_user_id, p_to_account_id);
+
   -- Reverse old balance effects
   IF v_old.from_account_id IS NOT NULL THEN
     PERFORM public._apply_account_effect(v_user_id, v_old.from_account_id, true, v_old.amount_cents, true);
@@ -672,6 +716,9 @@ BEGIN
   IF v_old.type = 'valuation_adjust' THEN
     RAISE EXCEPTION 'valuation_adjust records cannot be deleted directly; please recalibrate the holding';
   END IF;
+
+  PERFORM public._assert_non_wealth_account(v_user_id, v_old.from_account_id);
+  PERFORM public._assert_non_wealth_account(v_user_id, v_old.to_account_id);
 
   IF v_old.from_account_id IS NOT NULL THEN
     PERFORM public._apply_account_effect(v_user_id, v_old.from_account_id, true, v_old.amount_cents, true);
@@ -808,6 +855,7 @@ AS $$
 DECLARE
   v_user_id UUID := public._require_auth_user();
   v_holding public.wealth_holdings%ROWTYPE;
+  v_target_account_type TEXT;
   v_delta BIGINT;
   v_label TEXT;
 BEGIN
@@ -823,12 +871,23 @@ BEGIN
     AND is_deleted = false
   FOR UPDATE;
 
-  IF NOT FOUND OR v_holding.status <> 'active' THEN
-    RAISE EXCEPTION 'Active wealth holding not found';
+  IF NOT FOUND OR v_holding.status NOT IN ('active', 'matured') THEN
+    RAISE EXCEPTION 'Active or matured wealth holding not found';
   END IF;
 
   IF p_target_account_id = v_holding.account_id THEN
     RAISE EXCEPTION 'target account must differ from holding account';
+  END IF;
+
+  SELECT type
+  INTO v_target_account_type
+  FROM public.accounts
+  WHERE id = p_target_account_id
+    AND user_id = v_user_id
+    AND is_deleted = false;
+
+  IF NOT FOUND OR v_target_account_type NOT IN ('cash_checking', 'liability') THEN
+    RAISE EXCEPTION 'Target account must be an active cash_checking or liability account';
   END IF;
 
   v_label := COALESCE(NULLIF(btrim(COALESCE(p_note, '')), ''), '赎回 ' || v_holding.product_name);
@@ -876,7 +935,7 @@ BEGIN
 END;
 $$;
 
--- Batch calibrate active wealth holdings.
+-- Batch calibrate active or matured (unredeemed) wealth holdings.
 -- Input p_items JSONB: [{"holding_id": "uuid", "new_value_cents": 123456, "note": "optional"}]
 -- When deltaCents == 0: updates last_calibrated_at ONLY and inserts NO valuation_adjust row.
 CREATE OR REPLACE FUNCTION public.calibrate_wealth_holdings(
@@ -920,11 +979,11 @@ BEGIN
     WHERE id = v_holding_id
       AND user_id = v_user_id
       AND is_deleted = false
-      AND status = 'active'
+      AND status IN ('active', 'matured')
     FOR UPDATE;
 
     IF NOT FOUND THEN
-      RAISE EXCEPTION 'Active holding not found: %', v_holding_id;
+      RAISE EXCEPTION 'Active or matured holding not found: %', v_holding_id;
     END IF;
 
     v_delta := v_new_value - v_holding.current_value_cents;
@@ -962,7 +1021,7 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- Synchronize every affected account balance_cents strictly from active holdings.
+  -- Synchronize every affected account balance_cents strictly from active/matured holdings.
   FOREACH v_account_id IN ARRAY v_affected_accounts
   LOOP
     PERFORM public._sync_wealth_account_balance(v_user_id, v_account_id);
@@ -1299,12 +1358,25 @@ $$;
 REVOKE ALL ON FUNCTION public._require_auth_user() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public._apply_account_effect(UUID, UUID, BOOLEAN, BIGINT, BOOLEAN) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public._sync_wealth_account_balance(UUID, UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public._assert_non_wealth_account(UUID, UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public._upsert_user_asset_snapshot(UUID, DATE) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.seed_default_categories() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.create_transaction(TEXT, BIGINT, TIMESTAMPTZ, UUID, UUID, UUID, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.create_transfer(UUID, UUID, BIGINT, TIMESTAMPTZ, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.update_transaction(UUID, TEXT, BIGINT, TIMESTAMPTZ, UUID, UUID, UUID, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.soft_delete_transaction(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.upsert_wealth_holding(UUID, TEXT, TEXT, BIGINT, BIGINT, UUID, INT, DATE, DATE, TEXT, UUID, TIMESTAMPTZ) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.redeem_wealth_holding(UUID, BIGINT, UUID, TIMESTAMPTZ, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.calibrate_wealth_holdings(JSONB, TIMESTAMPTZ) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.soft_delete_wealth_holding(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.import_legacy_backup(JSONB, JSONB, UUID, BOOLEAN) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.record_daily_asset_snapshot(DATE) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.record_all_users_daily_asset_snapshots(DATE) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public._require_auth_user() TO authenticated;
 GRANT EXECUTE ON FUNCTION public._apply_account_effect(UUID, UUID, BOOLEAN, BIGINT, BOOLEAN) TO authenticated;
 GRANT EXECUTE ON FUNCTION public._sync_wealth_account_balance(UUID, UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public._assert_non_wealth_account(UUID, UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public._upsert_user_asset_snapshot(UUID, DATE) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.seed_default_categories() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.create_transaction(TEXT, BIGINT, TIMESTAMPTZ, UUID, UUID, UUID, TEXT) TO authenticated;

@@ -97,7 +97,11 @@ class WealthHoldingModel {
   final DateTime updatedAt;
   final bool isDeleted;
 
-  bool get isActive => status == WealthHoldingStatuses.active && !isDeleted;
+  /// True when the holding is still unredeemed (`active` or `matured`).
+  bool get isActive =>
+      !isDeleted &&
+      (status == WealthHoldingStatuses.active ||
+          status == WealthHoldingStatuses.matured);
   bool get isDeposit => WealthProductTypes.isDeposit(productType);
   bool get isWealth => WealthProductTypes.isWealth(productType);
   int get totalReturnCents => currentValueCents - principalCents;

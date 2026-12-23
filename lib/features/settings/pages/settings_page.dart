@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import '../../../core/supabase/supabase_config.dart';
 import '../../../core/utils/file_io_service.dart';
 import '../../../core/utils/money_utils.dart';
+import '../../../shared/themes/app_theme.dart';
+import '../../../shared/widgets/page_container.dart';
 import '../../account/models/account_model.dart';
 import '../../account/pages/account_manage_page.dart';
 import '../../account/providers/account_provider.dart';
@@ -185,120 +187,189 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final finance = AppTheme.financeColors(context);
+
+    Widget sectionLabel(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
+      child: Text(
+        text,
+        style: theme.textTheme.labelLarge?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+
+    Widget leadingIcon(IconData icon, {Color? color}) {
+      final accent = color ?? theme.colorScheme.primary;
+      return Container(
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Icon(icon, size: 20, color: accent),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(title: const Text('设置与备份')),
-      body: ListView(
-        children: [
-          if (_isBusy) const LinearProgressIndicator(),
-          if (widget.userEmail != null) ...[
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 20, 16, 8),
-              child: Text(
-                '云端账号',
-                style: TextStyle(fontWeight: FontWeight.bold),
+      body: CenteredPageContent(
+        maxWidth: 760,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
+          children: [
+            if (_isBusy)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: LinearProgressIndicator(),
               ),
-            ),
-            ListTile(
-              leading: const CircleAvatar(child: Icon(Icons.person_outline)),
-              title: Text(widget.userEmail!),
-              subtitle: const Text('Supabase Realtime 双向同步已启用'),
-            ),
-            if (widget.onSignOut != null)
-              ListTile(
-                enabled: !_isBusy,
-                leading: const Icon(Icons.logout_outlined),
-                title: const Text('退出登录'),
-                onTap: _signOut,
+            if (widget.userEmail != null) ...[
+              sectionLabel('云端账号'),
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: [
+                    ListTile(
+                      leading: leadingIcon(Icons.person_outline_rounded),
+                      title: Text(
+                        widget.userEmail!,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text('Supabase Realtime 双向同步已启用'),
+                    ),
+                    if (widget.onSignOut != null) ...[
+                      const Divider(indent: 66),
+                      ListTile(
+                        enabled: !_isBusy,
+                        leading: leadingIcon(
+                          Icons.logout_rounded,
+                          color: finance.expense,
+                        ),
+                        title: Text(
+                          '退出登录',
+                          style: TextStyle(color: finance.expense),
+                        ),
+                        onTap: _signOut,
+                      ),
+                    ],
+                  ],
+                ),
               ),
-            const Divider(),
-          ],
-          if (widget.onThemeModeChanged != null) ...[
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: Text('外观', style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              child: SegmentedButton<ThemeMode>(
-                segments: const [
-                  ButtonSegment(
-                    value: ThemeMode.system,
-                    label: Text('跟随系统'),
-                    icon: Icon(Icons.brightness_auto_outlined),
+            ],
+            if (widget.onThemeModeChanged != null) ...[
+              sectionLabel('外观'),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<ThemeMode>(
+                      segments: const [
+                        ButtonSegment(
+                          value: ThemeMode.system,
+                          label: Text('跟随系统'),
+                          icon: Icon(Icons.brightness_auto_outlined),
+                        ),
+                        ButtonSegment(
+                          value: ThemeMode.light,
+                          label: Text('浅色'),
+                          icon: Icon(Icons.light_mode_outlined),
+                        ),
+                        ButtonSegment(
+                          value: ThemeMode.dark,
+                          label: Text('深色'),
+                          icon: Icon(Icons.dark_mode_outlined),
+                        ),
+                      ],
+                      selected: {widget.themeMode},
+                      onSelectionChanged: (value) =>
+                          widget.onThemeModeChanged!(value.first),
+                    ),
                   ),
-                  ButtonSegment(
-                    value: ThemeMode.light,
-                    label: Text('浅色'),
-                    icon: Icon(Icons.light_mode_outlined),
+                ),
+              ),
+            ],
+            sectionLabel('基础配置'),
+            Card(
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  ListTile(
+                    enabled: !_isBusy,
+                    leading: leadingIcon(Icons.account_balance_wallet_outlined),
+                    title: const Text('账户管理'),
+                    subtitle: const Text('活期现金流、定期存款、银行理财、短期负债'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => const AccountManagePage(),
+                      ),
+                    ),
                   ),
-                  ButtonSegment(
-                    value: ThemeMode.dark,
-                    label: Text('深色'),
-                    icon: Icon(Icons.dark_mode_outlined),
+                  const Divider(indent: 66),
+                  ListTile(
+                    enabled: !_isBusy,
+                    leading: leadingIcon(Icons.category_outlined),
+                    title: const Text('分类管理'),
+                    subtitle: const Text('新增、修改、图标设置、排序或停用'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => const CategoryManagePage(),
+                      ),
+                    ),
                   ),
                 ],
-                selected: {widget.themeMode},
-                onSelectionChanged: (value) =>
-                    widget.onThemeModeChanged!(value.first),
               ),
             ),
-            const SizedBox(height: 8),
-            const Divider(),
+            sectionLabel('数据迁移与备份'),
+            Card(
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  ListTile(
+                    enabled: !_isBusy,
+                    leading: leadingIcon(
+                      Icons.download_outlined,
+                      color: finance.transfer,
+                    ),
+                    title: const Text('导入旧版 JSON 备份'),
+                    subtitle: const Text('增量合并至 Supabase，自动去重分类与流水'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: _importLegacyBackup,
+                  ),
+                  const Divider(indent: 66),
+                  ListTile(
+                    enabled: !_isBusy,
+                    leading: leadingIcon(
+                      Icons.upload_file_outlined,
+                      color: finance.income,
+                    ),
+                    title: const Text('导出全量 JSON 备份'),
+                    subtitle: const Text('导出全部 5 张云端数据表（基于 file_selector）'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: _exportJsonBackup,
+                  ),
+                  const Divider(indent: 66),
+                  ListTile(
+                    enabled: !_isBusy,
+                    leading: leadingIcon(
+                      Icons.table_chart_outlined,
+                      color: finance.warning,
+                    ),
+                    title: const Text('导出交易流水 CSV'),
+                    subtitle: const Text('含 UTF-8 BOM，Excel 可直接打开中文不乱码'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: _exportCsvBackup,
+                  ),
+                ],
+              ),
+            ),
           ],
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Text('基础配置', style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-          ListTile(
-            enabled: !_isBusy,
-            leading: const Icon(Icons.account_balance_wallet_outlined),
-            title: const Text('账户管理'),
-            subtitle: const Text('活期现金流、定期存款、银行理财、短期负债'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.of(context).push<void>(
-              MaterialPageRoute(builder: (_) => const AccountManagePage()),
-            ),
-          ),
-          ListTile(
-            enabled: !_isBusy,
-            leading: const Icon(Icons.category_outlined),
-            title: const Text('分类管理'),
-            subtitle: const Text('新增、修改、排序或停用收支分类'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.of(context).push<void>(
-              MaterialPageRoute(builder: (_) => const CategoryManagePage()),
-            ),
-          ),
-          const Divider(),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Text('数据迁移与备份', style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-          ListTile(
-            enabled: !_isBusy,
-            leading: const Icon(Icons.download_outlined),
-            title: const Text('导入旧版 JSON 备份'),
-            subtitle: const Text('增量合并至 Supabase，自动去重分类与流水'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: _importLegacyBackup,
-          ),
-          ListTile(
-            enabled: !_isBusy,
-            leading: const Icon(Icons.upload_file_outlined),
-            title: const Text('导出全量 JSON 备份'),
-            subtitle: const Text('导出全部 5 张云端数据表（基于 file_selector）'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: _exportJsonBackup,
-          ),
-          ListTile(
-            enabled: !_isBusy,
-            leading: const Icon(Icons.table_chart_outlined),
-            title: const Text('导出交易流水 CSV'),
-            subtitle: const Text('含 UTF-8 BOM，Excel 可直接打开中文不乱码'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: _exportCsvBackup,
-          ),
-        ],
+        ),
       ),
     );
   }

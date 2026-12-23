@@ -94,7 +94,13 @@ class CategoryRepository {
     }
   }
 
-  Future<void> updateCategory(String id, String name, String type) async {
+  Future<void> updateCategory(
+    String id,
+    String name,
+    String type, {
+    String? icon,
+    bool updateIcon = false,
+  }) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) throw StateError('分类名称不能为空');
 
@@ -108,8 +114,13 @@ class CategoryRepository {
         .limit(1);
     if (duplicate.isNotEmpty) throw StateError('同一类型下已存在该分类');
 
+    final payload = <String, Object?>{
+      'name': trimmed,
+      if (updateIcon || icon != null) 'icon': icon,
+    };
+
     try {
-      await _db.from('categories').update({'name': trimmed}).eq('id', id);
+      await _db.from('categories').update(payload).eq('id', id);
     } on PostgrestException catch (error) {
       if (error.code == '23505') {
         throw StateError('同一类型下已存在该分类');

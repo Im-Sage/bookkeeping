@@ -3,8 +3,10 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/utils/money_utils.dart';
+import '../../../shared/themes/app_theme.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/metric_card.dart';
+import '../../../shared/widgets/page_container.dart';
 import '../models/account_model.dart';
 import '../providers/account_provider.dart';
 
@@ -69,12 +71,13 @@ class _AccountManagePageState extends State<AccountManagePage> {
   Widget build(BuildContext context) {
     final provider = context.watch<AccountProvider>();
     final snapshot = provider.balanceSnapshot;
+    final finance = AppTheme.financeColors(context);
 
     return Scaffold(
       appBar: AppBar(title: const Text('账户管理')),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _openEditor(),
-        icon: const Icon(Icons.add),
+        icon: const Icon(Icons.add_rounded),
         label: const Text('新增账户'),
       ),
       body: provider.isLoading && provider.accounts.isEmpty
@@ -91,62 +94,66 @@ class _AccountManagePageState extends State<AccountManagePage> {
             )
           : RefreshIndicator(
               onRefresh: provider.load,
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: MetricCard(
-                          label: '总资产',
-                          value: formatAmount(snapshot.totalAssetsCents),
-                          icon: Icons.account_balance_outlined,
+              child: CenteredPageContent(
+                maxWidth: 900,
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: MetricCard(
+                            label: '总资产',
+                            value: formatAmount(snapshot.totalAssetsCents),
+                            icon: Icons.account_balance_outlined,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: MetricCard(
-                          label: '待还负债',
-                          value: formatAmount(snapshot.totalLiabilitiesCents),
-                          icon: Icons.credit_card_outlined,
-                          valueColor: snapshot.totalLiabilitiesCents > 0
-                              ? Colors.red
-                              : null,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: MetricCard(
+                            label: '待还负债',
+                            value: formatAmount(snapshot.totalLiabilitiesCents),
+                            icon: Icons.credit_card_outlined,
+                            iconColor: finance.expense,
+                            valueColor: snapshot.totalLiabilitiesCents > 0
+                                ? finance.expense
+                                : null,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: MetricCard(
-                          label: '净资产',
-                          value: formatAmount(snapshot.netWorthCents),
-                          icon: Icons.trending_up_outlined,
-                          valueColor: snapshot.netWorthCents < 0
-                              ? Colors.red
-                              : Theme.of(context).colorScheme.primary,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: MetricCard(
+                            label: '净资产',
+                            value: formatAmount(snapshot.netWorthCents),
+                            icon: Icons.trending_up_outlined,
+                            valueColor: snapshot.netWorthCents < 0
+                                ? finance.expense
+                                : Theme.of(context).colorScheme.primary,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  if (provider.accounts.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 48),
-                      child: EmptyState(
-                        icon: Icons.account_balance_wallet_outlined,
-                        title: '还没有账户',
-                        subtitle: '先添加一个活期账户（如招商银行工资卡），即可开始记账与转账。',
-                      ),
-                    )
-                  else
-                    for (final type in AccountTypes.all) ...[
-                      _AccountGroupSection(
-                        type: type,
-                        accounts: provider.byType(type),
-                        onEdit: (item) => _openEditor(existing: item),
-                        onDelete: _confirmDelete,
-                      ),
-                    ],
-                ],
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    if (provider.accounts.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 48),
+                        child: EmptyState(
+                          icon: Icons.account_balance_wallet_outlined,
+                          title: '还没有账户',
+                          subtitle: '先添加一个活期账户（如招商银行工资卡），即可开始记账与转账。',
+                        ),
+                      )
+                    else
+                      for (final type in AccountTypes.all) ...[
+                        _AccountGroupSection(
+                          type: type,
+                          accounts: provider.byType(type),
+                          onEdit: (item) => _openEditor(existing: item),
+                          onDelete: _confirmDelete,
+                        ),
+                      ],
+                  ],
+                ),
               ),
             ),
     );
@@ -184,8 +191,11 @@ class _AccountGroupSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (accounts.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final finance = AppTheme.financeColors(context);
     final total = accounts.fold<int>(0, (sum, item) => sum + item.balanceCents);
     final isLiability = type == AccountTypes.liability;
+    final accent = isLiability ? finance.expense : theme.colorScheme.primary;
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Column(
@@ -198,16 +208,19 @@ class _AccountGroupSection extends StatelessWidget {
               children: [
                 Text(
                   AccountTypes.label(type),
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
                 Text(
                   formatAmount(total),
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: AppTheme.tabularFigures,
                     color: isLiability
-                        ? Colors.red
-                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                        ? finance.expense
+                        : theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
               ],
@@ -219,11 +232,26 @@ class _AccountGroupSection extends StatelessWidget {
               children: [
                 for (var i = 0; i < accounts.length; i++) ...[
                   ListTile(
-                    leading: CircleAvatar(child: Icon(_iconForType())),
-                    title: Text(accounts[i].displayName),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 4,
+                    ),
+                    leading: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(_iconForType(), color: accent, size: 20),
+                    ),
+                    title: Text(
+                      accounts[i].displayName,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
                     subtitle: Text(
                       accounts[i].isWealthManaged
-                          ? 'Phase 3 将由名下 active 理财持仓自动同步余额'
+                          ? '由名下持有中/已到期未赎回持仓自动同步余额'
                           : (accounts[i].isLiability
                                 ? '正数表示待还金额'
                                 : (accounts[i].isLiquid ? '计入可用流动资金' : '非流动资产')),
@@ -235,10 +263,16 @@ class _AccountGroupSection extends StatelessWidget {
                           formatAmount(accounts[i].balanceCents),
                           style: TextStyle(
                             fontWeight: FontWeight.w700,
-                            color: isLiability ? Colors.red : null,
+                            fontFeatures: AppTheme.tabularFigures,
+                            color: isLiability ? finance.expense : null,
                           ),
                         ),
                         PopupMenuButton<String>(
+                          icon: Icon(
+                            Icons.more_vert_rounded,
+                            size: 18,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                           onSelected: (action) {
                             if (action == 'edit') onEdit(accounts[i]);
                             if (action == 'delete') onDelete(accounts[i]);
@@ -252,7 +286,7 @@ class _AccountGroupSection extends StatelessWidget {
                     ),
                     onTap: () => onEdit(accounts[i]),
                   ),
-                  if (i < accounts.length - 1) const Divider(height: 1),
+                  if (i < accounts.length - 1) const Divider(indent: 68),
                 ],
               ],
             ),
@@ -423,7 +457,7 @@ class _AccountEditorDialogState extends State<_AccountEditorDialog> {
                     labelText: isLiability ? '当前待还金额' : '当前余额',
                     prefixText: '¥ ',
                     helperText: lockBalance
-                        ? '定存/理财账户余额由名下 active 持仓自动同步维护'
+                        ? '定存/理财账户余额由名下持有中/已到期未赎回持仓自动同步维护'
                         : (isLiability ? '填写正数，净资产计算时自动扣减' : null),
                   ),
                   validator: (value) {

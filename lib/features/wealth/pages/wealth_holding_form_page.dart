@@ -230,7 +230,7 @@ class _WealthHoldingFormPageState extends State<WealthHoldingFormPage> {
                     : null,
                 decoration: const InputDecoration(
                   labelText: '所属账户',
-                  helperText: '账户余额将自动等于名下所有 active 持仓市值之和',
+                  helperText: '账户余额将自动等于名下持有中/已到期未赎回持仓市值之和',
                 ),
                 items: [
                   for (final account in eligible)

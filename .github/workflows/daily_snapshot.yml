@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Record daily asset snapshots for all active users
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -24,10 +25,14 @@ jobs:
             echo "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY secret."
             exit 1
           fi
+          # New sb_secret_ keys must NOT be sent as Authorization: Bearer JWTs.
+          AUTH_ARGS=(-H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}")
+          if [[ "$SUPABASE_SERVICE_ROLE_KEY" != sb_secret_* ]]; then
+            AUTH_ARGS+=(-H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}")
+          fi
           curl --silent --show-error --fail-with-body \
             -X POST "${SUPABASE_URL%/}/rest/v1/rpc/record_all_users_daily_asset_snapshots" \
-            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
-            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            "${AUTH_ARGS[@]}" \
             -H "Content-Type: application/json" \
             -d '{}'
           echo ""

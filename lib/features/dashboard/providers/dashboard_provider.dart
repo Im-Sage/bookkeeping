@@ -13,6 +13,7 @@ class DashboardProvider extends ChangeNotifier {
   bool isLoading = false;
   bool isRecording = false;
   String distributionMode = 'category'; // 'category' | 'bank'
+  bool hideAmounts = false;
   Object? error;
 
   void reset() {
@@ -20,7 +21,13 @@ class DashboardProvider extends ChangeNotifier {
     isLoading = false;
     isRecording = false;
     distributionMode = 'category';
+    hideAmounts = false;
     error = null;
+    notifyListeners();
+  }
+
+  void toggleHideAmounts() {
+    hideAmounts = !hideAmounts;
     notifyListeners();
   }
 

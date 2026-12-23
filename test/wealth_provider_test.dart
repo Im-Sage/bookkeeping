@@ -55,6 +55,7 @@ void main() {
     required String type,
     required int principalCents,
     required int currentValueCents,
+    String status = WealthHoldingStatuses.active,
     int? annualRateBps,
     DateTime? startDate,
     DateTime? maturityDate,
@@ -68,6 +69,7 @@ void main() {
     annualRateBps: annualRateBps,
     startDate: startDate,
     maturityDate: maturityDate,
+    status: status,
     createdAt: now,
     updatedAt: now,
   );
@@ -170,5 +172,49 @@ void main() {
     expect(provider.holdings.firstWhere((e) => e.id == 'gain').currentValueCents, 101250);
     expect(provider.holdings.firstWhere((e) => e.id == 'loss').currentValueCents, 99200);
     expect(provider.holdings.firstWhere((e) => e.id == 'same').lastCalibratedAt, isNotNull);
+  });
+
+  test('matured unredeemed holdings stay in active totals, interest and alerts', () {
+    final repo = _FakeWealthRepository()
+      ..items.addAll([
+        buildHolding(
+          id: 'matured_deposit',
+          type: WealthProductTypes.fixedDeposit,
+          principalCents: 10000000, // ¥100,000.00
+          currentValueCents: 10000000,
+          status: WealthHoldingStatuses.matured,
+          annualRateBps: 215, // 2.15%
+          startDate: DateTime(2025, 12, 1),
+          maturityDate: DateTime(2026, 12, 1),
+        ),
+        buildHolding(
+          id: 'matured_wealth',
+          type: WealthProductTypes.navWealth,
+          principalCents: 50000,
+          currentValueCents: 52000,
+          status: WealthHoldingStatuses.matured,
+        ),
+        buildHolding(
+          id: 'redeemed_wealth',
+          type: WealthProductTypes.navWealth,
+          principalCents: 30000,
+          currentValueCents: 31000,
+          status: WealthHoldingStatuses.redeemed,
+        ),
+      ]);
+    final provider = WealthProvider(repository: repo)..holdings = repo.items;
+
+    expect(provider.activeHoldings.map((e) => e.id), [
+      'matured_deposit',
+      'matured_wealth',
+    ]);
+    expect(provider.activeDeposits.map((e) => e.id), ['matured_deposit']);
+    expect(provider.activeWealthProducts.map((e) => e.id), ['matured_wealth']);
+    expect(provider.historyHoldings.map((e) => e.id), ['redeemed_wealth']);
+    expect(provider.totalActivePrincipalCents, 10050000);
+    expect(provider.totalActiveValueCents, 10052000);
+    // Interest capped at maturity date (365 days -> ¥2,150.00 = 215000 cents)
+    expect(provider.totalAccruedInterestCents(asOf: now), 215000);
+    expect(provider.urgentMaturityCount(asOf: now), 1);
   });
 }

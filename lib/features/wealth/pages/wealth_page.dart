@@ -3,8 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/utils/money_utils.dart';
+import '../../../shared/themes/app_theme.dart';
 import '../../../shared/widgets/empty_state.dart';
-import '../../../shared/widgets/metric_card.dart';
+import '../../../shared/widgets/page_container.dart';
 import '../../account/providers/account_provider.dart';
 import '../../transaction/providers/transaction_provider.dart';
 import '../models/wealth_holding_model.dart';
@@ -105,9 +106,18 @@ class _WealthPageState extends State<WealthPage>
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<WealthProvider>();
-    final accrued = provider.totalAccruedInterestCents();
     final urgent = provider.urgentMaturityCount();
     final soon = provider.soonMaturityCount();
+
+    final header = _WealthOverviewHeader(
+      totalValueCents: provider.totalActiveValueCents,
+      totalPrincipalCents: provider.totalActivePrincipalCents,
+      accruedInterestCents: provider.totalAccruedInterestCents(),
+      urgentCount: urgent,
+      soonCount: soon,
+      includeAccruedInterest: provider.includeAccruedInterest,
+      onToggleAccruedInterest: provider.setIncludeAccruedInterest,
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -116,7 +126,7 @@ class _WealthPageState extends State<WealthPage>
           IconButton(
             tooltip: '一键批量校准',
             onPressed: _openCalibration,
-            icon: const Icon(Icons.tune),
+            icon: const Icon(Icons.tune_rounded),
           ),
           IconButton(
             tooltip: '新增持仓',
@@ -125,8 +135,9 @@ class _WealthPageState extends State<WealthPage>
                   ? WealthProductTypes.navWealth
                   : WealthProductTypes.fixedDeposit,
             ),
-            icon: const Icon(Icons.add),
+            icon: const Icon(Icons.add_rounded),
           ),
+          const SizedBox(width: 4),
         ],
         bottom: TabBar(
           controller: _tabs,
@@ -141,110 +152,204 @@ class _WealthPageState extends State<WealthPage>
           ],
         ),
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: MetricCard(
-                        label: '持仓总市值',
-                        value: formatAmount(provider.totalActiveValueCents),
-                        subtitle:
-                            '本金 ${formatAmount(provider.totalActivePrincipalCents)}',
-                        icon: Icons.savings_outlined,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: MetricCard(
-                        label: '定存预估应计利息',
-                        value: formatAmount(accrued, signed: true),
-                        subtitle: urgent > 0
-                            ? '$urgent 项 7 天内/已到期'
-                            : (soon > 0 ? '$soon 项 30 天内到期' : '暂无临期持仓'),
-                        icon: Icons.schedule,
-                        valueColor: urgent > 0
-                            ? Colors.red
-                            : (soon > 0 ? Colors.orange : Colors.green),
-                      ),
-                    ),
-                  ],
+      body: CenteredPageContent(
+        maxWidth: 960,
+        child: provider.isLoading && provider.holdings.isEmpty
+            ? const Center(child: CircularProgressIndicator())
+            : provider.error != null && provider.holdings.isEmpty
+            ? EmptyState(
+                icon: Icons.error_outline,
+                title: '持仓加载失败',
+                subtitle: '${provider.error}',
+                action: FilledButton(
+                  onPressed: provider.load,
+                  child: const Text('重试'),
                 ),
-                const SizedBox(height: 8),
-                Card(
-                  child: SwitchListTile(
-                    dense: true,
-                    title: const Text('总资产含定存预估应计利息'),
-                    subtitle: const Text('开启后总览看板将把按天滚息计入总资产与净资产'),
-                    value: provider.includeAccruedInterest,
-                    onChanged: provider.setIncludeAccruedInterest,
+              )
+            : TabBarView(
+                controller: _tabs,
+                children: [
+                  _DepositsTab(
+                    header: header,
+                    deposits: provider.activeDeposits,
+                    onRefresh: provider.load,
+                    onAdd: () =>
+                        _openForm(type: WealthProductTypes.fixedDeposit),
+                    onEdit: (item) => _openForm(existing: item),
+                    onRedeem: _openRedeem,
+                    onDelete: _confirmDelete,
+                  ),
+                  _WealthProductsTab(
+                    header: header,
+                    active: provider.activeWealthProducts,
+                    history: provider.historyHoldings,
+                    onRefresh: provider.load,
+                    onAdd: () => _openForm(type: WealthProductTypes.navWealth),
+                    onCalibrate: _openCalibration,
+                    onEdit: (item) => _openForm(existing: item),
+                    onRedeem: _openRedeem,
+                    onDelete: _confirmDelete,
+                  ),
+                  _MaturityCalendarTab(
+                    header: header,
+                    alerts: provider.sortedMaturityAlerts(),
+                    month: _calendarMonth,
+                    selectedDay: _selectedCalendarDay,
+                    onMonthChanged: (next) => setState(() {
+                      _calendarMonth = next;
+                      _selectedCalendarDay = null;
+                    }),
+                    onDaySelected: (day) => setState(() {
+                      if (_selectedCalendarDay == day) {
+                        _selectedCalendarDay = null;
+                      } else {
+                        _selectedCalendarDay = day;
+                      }
+                    }),
+                    onRedeem: _openRedeem,
+                    onEdit: (item) => _openForm(existing: item),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+class _WealthOverviewHeader extends StatelessWidget {
+  const _WealthOverviewHeader({
+    required this.totalValueCents,
+    required this.totalPrincipalCents,
+    required this.accruedInterestCents,
+    required this.urgentCount,
+    required this.soonCount,
+    required this.includeAccruedInterest,
+    required this.onToggleAccruedInterest,
+  });
+
+  final int totalValueCents;
+  final int totalPrincipalCents;
+  final int accruedInterestCents;
+  final int urgentCount;
+  final int soonCount;
+  final bool includeAccruedInterest;
+  final ValueChanged<bool> onToggleAccruedInterest;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final finance = AppTheme.financeColors(context);
+    final alertColor = urgentCount > 0
+        ? finance.expense
+        : (soonCount > 0 ? finance.warning : finance.income);
+
+    return Card(
+      color: theme.colorScheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 14, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '持仓总市值',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          formatAmount(totalValueCents),
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: AppTheme.tabularFigures,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  width: 1,
+                  height: 34,
+                  margin: const EdgeInsets.symmetric(horizontal: 12),
+                  color: theme.colorScheme.outlineVariant.withValues(
+                    alpha: 0.4,
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '定存预估应计息',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          formatAmount(accruedInterestCents, signed: true),
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: finance.income,
+                            fontFeatures: AppTheme.tabularFigures,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
-          ),
-          Expanded(
-            child: provider.isLoading && provider.holdings.isEmpty
-                ? const Center(child: CircularProgressIndicator())
-                : provider.error != null && provider.holdings.isEmpty
-                ? EmptyState(
-                    icon: Icons.error_outline,
-                    title: '持仓加载失败',
-                    subtitle: '${provider.error}',
-                    action: FilledButton(
-                      onPressed: provider.load,
-                      child: const Text('重试'),
-                    ),
-                  )
-                : TabBarView(
-                    controller: _tabs,
-                    children: [
-                      _DepositsTab(
-                        deposits: provider.activeDeposits,
-                        onRefresh: provider.load,
-                        onAdd: () =>
-                            _openForm(type: WealthProductTypes.fixedDeposit),
-                        onEdit: (item) => _openForm(existing: item),
-                        onRedeem: _openRedeem,
-                        onDelete: _confirmDelete,
-                      ),
-                      _WealthProductsTab(
-                        active: provider.activeWealthProducts,
-                        history: provider.historyHoldings,
-                        onRefresh: provider.load,
-                        onAdd: () =>
-                            _openForm(type: WealthProductTypes.navWealth),
-                        onCalibrate: _openCalibration,
-                        onEdit: (item) => _openForm(existing: item),
-                        onRedeem: _openRedeem,
-                        onDelete: _confirmDelete,
-                      ),
-                      _MaturityCalendarTab(
-                        alerts: provider.sortedMaturityAlerts(),
-                        month: _calendarMonth,
-                        selectedDay: _selectedCalendarDay,
-                        onMonthChanged: (next) => setState(() {
-                          _calendarMonth = next;
-                          _selectedCalendarDay = null;
-                        }),
-                        onDaySelected: (day) => setState(() {
-                          if (_selectedCalendarDay == day) {
-                            _selectedCalendarDay = null;
-                          } else {
-                            _selectedCalendarDay = day;
-                          }
-                        }),
-                        onRedeem: _openRedeem,
-                        onEdit: (item) => _openForm(existing: item),
-                      ),
-                    ],
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '本金 ${formatAmount(totalPrincipalCents)}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontFeatures: AppTheme.tabularFigures,
                   ),
-          ),
-        ],
+                ),
+                Text(
+                  '·',
+                  style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+                ),
+                Text(
+                  urgentCount > 0
+                      ? '$urgentCount 项 7 天内/已到期'
+                      : (soonCount > 0 ? '$soonCount 项 30 天内到期' : '暂无临期持仓'),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: alertColor,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  label: const Text('总资产含预估息'),
+                  selected: includeAccruedInterest,
+                  onSelected: onToggleAccruedInterest,
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -252,6 +357,7 @@ class _WealthPageState extends State<WealthPage>
 
 class _DepositsTab extends StatelessWidget {
   const _DepositsTab({
+    required this.header,
     required this.deposits,
     required this.onRefresh,
     required this.onAdd,
@@ -260,6 +366,7 @@ class _DepositsTab extends StatelessWidget {
     required this.onDelete,
   });
 
+  final Widget header;
   final List<WealthHoldingModel> deposits;
   final Future<void> Function() onRefresh;
   final VoidCallback onAdd;
@@ -269,31 +376,35 @@ class _DepositsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (deposits.isEmpty) {
-      return EmptyState(
-        icon: Icons.lock_clock_outlined,
-        title: '暂无定期存款 / 大额存单',
-        subtitle: '录入起息日、到期日与年化利率后，自动按天预估应计利息并提醒临期。',
-        action: FilledButton.icon(
-          onPressed: onAdd,
-          icon: const Icon(Icons.add),
-          label: const Text('新增定存 / 存单'),
-        ),
-      );
-    }
-
     return RefreshIndicator(
       onRefresh: onRefresh,
-      child: ListView.separated(
+      child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-        itemCount: deposits.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 12),
-        itemBuilder: (context, index) => _DepositCard(
-          holding: deposits[index],
-          onEdit: () => onEdit(deposits[index]),
-          onRedeem: () => onRedeem(deposits[index]),
-          onDelete: () => onDelete(deposits[index]),
-        ),
+        children: [
+          header,
+          const SizedBox(height: 12),
+          if (deposits.isEmpty)
+            EmptyState(
+              icon: Icons.lock_clock_outlined,
+              title: '暂无定期存款 / 大额存单',
+              subtitle: '录入起息日、到期日与年化利率后，自动按天预估应计利息并提醒临期。',
+              action: FilledButton.icon(
+                onPressed: onAdd,
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('新增定存 / 存单'),
+              ),
+            )
+          else
+            for (final item in deposits) ...[
+              _DepositCard(
+                holding: item,
+                onEdit: () => onEdit(item),
+                onRedeem: () => onRedeem(item),
+                onDelete: () => onDelete(item),
+              ),
+              const SizedBox(height: 12),
+            ],
+        ],
       ),
     );
   }
@@ -390,7 +501,7 @@ class _DepositCard extends StatelessWidget {
                   child: _MiniMetric(
                     label: '预估应计利息',
                     value: formatAmount(accrued, signed: true),
-                    color: Colors.green,
+                    color: AppTheme.financeColors(context).income,
                   ),
                 ),
               ],
@@ -408,13 +519,16 @@ class _DepositCard extends StatelessWidget {
                 children: [
                   Text(
                     '已存 $elapsed / $totalDays 天 (${(progress * 100).round()}%)',
-                    style: theme.textTheme.bodySmall,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFeatures: AppTheme.tabularFigures,
+                    ),
                   ),
                   if (expected > 0)
                     Text(
                       '到期预估总息 ${formatAmount(expected)}',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
+                        fontFeatures: AppTheme.tabularFigures,
                       ),
                     ),
                 ],
@@ -439,6 +553,7 @@ class _DepositCard extends StatelessWidget {
 
 class _WealthProductsTab extends StatelessWidget {
   const _WealthProductsTab({
+    required this.header,
     required this.active,
     required this.history,
     required this.onRefresh,
@@ -449,6 +564,7 @@ class _WealthProductsTab extends StatelessWidget {
     required this.onDelete,
   });
 
+  final Widget header;
   final List<WealthHoldingModel> active;
   final List<WealthHoldingModel> history;
   final Future<void> Function() onRefresh;
@@ -460,69 +576,75 @@ class _WealthProductsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (active.isEmpty && history.isEmpty) {
-      return EmptyState(
-        icon: Icons.savings_outlined,
-        title: '暂无银行理财持仓',
-        subtitle: '添加活期或净值型银行理财后，可一键批量填入银行 App 最新市值校准盈亏。',
-        action: FilledButton.icon(
-          onPressed: onAdd,
-          icon: const Icon(Icons.add),
-          label: const Text('新增银行理财'),
-        ),
-      );
-    }
-
     return RefreshIndicator(
       onRefresh: onRefresh,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
         children: [
-          if (active.isNotEmpty) ...[
-            FilledButton.tonalIcon(
-              onPressed: onCalibrate,
-              icon: const Icon(Icons.tune),
-              label: Text('一键批量校准（${active.length} 项持有中）'),
-            ),
-            const SizedBox(height: 12),
-            for (final item in active) ...[
-              _WealthCard(
-                holding: item,
-                onEdit: () => onEdit(item),
-                onRedeem: () => onRedeem(item),
-                onDelete: () => onDelete(item),
+          header,
+          const SizedBox(height: 12),
+          if (active.isEmpty && history.isEmpty)
+            EmptyState(
+              icon: Icons.savings_outlined,
+              title: '暂无银行理财持仓',
+              subtitle: '添加活期或净值型银行理财后，可一键批量填入银行 App 最新市值校准盈亏。',
+              action: FilledButton.icon(
+                onPressed: onAdd,
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('新增银行理财'),
+              ),
+            )
+          else ...[
+            if (active.isNotEmpty) ...[
+              FilledButton.tonalIcon(
+                onPressed: onCalibrate,
+                icon: const Icon(Icons.tune_rounded),
+                label: Text('一键批量校准（${active.length} 项持有中）'),
               ),
               const SizedBox(height: 12),
+              for (final item in active) ...[
+                _WealthCard(
+                  holding: item,
+                  onEdit: () => onEdit(item),
+                  onRedeem: () => onRedeem(item),
+                  onDelete: () => onDelete(item),
+                ),
+                const SizedBox(height: 12),
+              ],
             ],
-          ],
-          if (history.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(
-              '历史已赎回 / 已到期 (${history.length})',
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+            if (history.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '历史已赎回 (${history.length})',
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-            Card(
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                children: [
-                  for (var i = 0; i < history.length; i++) ...[
-                    ListTile(
-                      title: Text(history[i].productName),
-                      subtitle: Text(
-                        '${history[i].accountDisplayName} · ${WealthHoldingStatuses.label(history[i].status)}',
+              const SizedBox(height: 8),
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: [
+                    for (var i = 0; i < history.length; i++) ...[
+                      ListTile(
+                        title: Text(history[i].productName),
+                        subtitle: Text(
+                          '${history[i].accountDisplayName} · ${WealthHoldingStatuses.label(history[i].status)}',
+                        ),
+                        trailing: Text(
+                          formatAmount(history[i].currentValueCents),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: AppTheme.tabularFigures,
+                          ),
+                        ),
                       ),
-                      trailing: Text(
-                        formatAmount(history[i].currentValueCents),
-                      ),
-                    ),
-                    if (i < history.length - 1) const Divider(height: 1),
+                      if (i < history.length - 1) const Divider(height: 1),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
+            ],
           ],
         ],
       ),
@@ -545,8 +667,11 @@ class _WealthCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final finance = AppTheme.financeColors(context);
     final gain = holding.totalReturnCents;
-    final gainColor = gain == 0 ? null : (gain > 0 ? Colors.green : Colors.red);
+    final gainColor = gain == 0
+        ? null
+        : (gain > 0 ? finance.income : finance.expense);
     final level = holding.maturityAlertLevel();
     final daysLeft = holding.daysUntilMaturity();
 
@@ -632,6 +757,7 @@ class _WealthCard extends StatelessWidget {
 
 class _MaturityCalendarTab extends StatelessWidget {
   const _MaturityCalendarTab({
+    required this.header,
     required this.alerts,
     required this.month,
     required this.selectedDay,
@@ -641,6 +767,7 @@ class _MaturityCalendarTab extends StatelessWidget {
     required this.onEdit,
   });
 
+  final Widget header;
   final List<WealthHoldingModel> alerts;
   final DateTime month;
   final DateTime? selectedDay;
@@ -663,6 +790,8 @@ class _MaturityCalendarTab extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
       children: [
+        header,
+        const SizedBox(height: 12),
         _MiniMonthCalendar(
           month: month,
           alerts: alerts,
@@ -753,13 +882,14 @@ class _MiniMonthCalendar extends StatelessWidget {
       }
     }
 
+    final finance = AppTheme.financeColors(context);
     Color dotColor(MaturityAlertLevel level) {
       switch (level) {
         case MaturityAlertLevel.overdue:
         case MaturityAlertLevel.within7Days:
-          return Colors.red;
+          return finance.expense;
         case MaturityAlertLevel.within30Days:
-          return Colors.orange;
+          return finance.warning;
         case MaturityAlertLevel.normal:
         case MaturityAlertLevel.none:
           return Theme.of(context).colorScheme.primary;
@@ -887,14 +1017,15 @@ class _AlertTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final finance = AppTheme.financeColors(context);
     final level = holding.maturityAlertLevel();
     final daysLeft = holding.daysUntilMaturity()!;
     final color =
         level == MaturityAlertLevel.overdue ||
             level == MaturityAlertLevel.within7Days
-        ? Colors.red
+        ? finance.expense
         : (level == MaturityAlertLevel.within30Days
-              ? Colors.orange
+              ? finance.warning
               : Theme.of(context).colorScheme.onSurfaceVariant);
 
     return ListTile(
@@ -927,20 +1058,21 @@ class _MaturityBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final finance = AppTheme.financeColors(context);
     final Color color;
     final String text;
     switch (level) {
       case MaturityAlertLevel.overdue:
-        color = Colors.red;
+        color = finance.expense;
         text = '已到期 ${-daysLeft} 天';
       case MaturityAlertLevel.within7Days:
-        color = Colors.red;
+        color = finance.expense;
         text = daysLeft == 0 ? '今日到期' : '剩 $daysLeft 天';
       case MaturityAlertLevel.within30Days:
-        color = Colors.orange;
+        color = finance.warning;
         text = '剩 $daysLeft 天';
       case MaturityAlertLevel.normal:
-        color = Colors.teal;
+        color = Theme.of(context).colorScheme.primary;
         text = '剩 $daysLeft 天';
       case MaturityAlertLevel.none:
         return const SizedBox.shrink();
@@ -979,7 +1111,11 @@ class _MiniMetric extends StatelessWidget {
       const SizedBox(height: 2),
       Text(
         value,
-        style: TextStyle(fontWeight: FontWeight.w700, color: color),
+        style: TextStyle(
+          fontWeight: FontWeight.w700,
+          color: color,
+          fontFeatures: AppTheme.tabularFigures,
+        ),
       ),
     ],
   );
@@ -1117,7 +1253,10 @@ class _RedeemHoldingDialogState extends State<_RedeemHoldingDialog> {
                   '将自动记录赎回差额：${formatAmount(delta, signed: true)}（valuation_adjust）',
                   style: TextStyle(
                     fontSize: 12,
-                    color: delta > 0 ? Colors.green : Colors.red,
+                    color: delta > 0
+                        ? AppTheme.financeColors(context).income
+                        : AppTheme.financeColors(context).expense,
+                    fontFeatures: AppTheme.tabularFigures,
                   ),
                 ),
               ],

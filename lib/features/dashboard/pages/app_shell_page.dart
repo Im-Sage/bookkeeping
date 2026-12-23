@@ -116,11 +116,7 @@ class _AppShellPageState extends State<AppShellPage> {
   }
 
   void _openAddTransaction({String? initialType}) {
-    Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => AddTransactionPage(initialType: initialType),
-      ),
-    );
+    AddTransactionPage.show(context, initialType: initialType);
   }
 
   @override

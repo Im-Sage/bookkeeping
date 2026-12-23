@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../themes/app_theme.dart';
+
 class ShellDestination {
   const ShellDestination({
     required this.label,
@@ -39,6 +41,9 @@ class ResponsiveShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final finance = AppTheme.financeColors(context);
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth >= wideBreakpoint;
@@ -53,43 +58,62 @@ class ResponsiveShell extends StatelessWidget {
                   selectedIndex: selectedIndex,
                   onDestinationSelected: onSelected,
                   extended: isExtended,
+                  minExtendedWidth: 204,
                   labelType: isExtended
                       ? NavigationRailLabelType.none
                       : NavigationRailLabelType.all,
                   leading: Padding(
-                    padding: const EdgeInsets.only(top: 12, bottom: 16),
+                    padding: const EdgeInsets.only(top: 16, bottom: 20),
                     child: Column(
                       children: [
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(
-                              Icons.account_balance_wallet_rounded,
-                              color: Theme.of(context).colorScheme.primary,
-                              size: 26,
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  colors: [finance.heroStart, finance.heroEnd],
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                ),
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                              child: const Icon(
+                                Icons.account_balance_wallet_rounded,
+                                color: Colors.white,
+                                size: 20,
+                              ),
                             ),
                             if (isExtended) ...[
-                              const SizedBox(width: 8),
+                              const SizedBox(width: 10),
                               Text(
                                 '轻账本',
-                                style: Theme.of(context).textTheme.titleMedium
-                                    ?.copyWith(fontWeight: FontWeight.w700),
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.2,
+                                ),
                               ),
                             ],
                           ],
                         ),
                         if (onPrimaryAction != null) ...[
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 20),
                           isExtended
-                              ? FilledButton.icon(
-                                  onPressed: onPrimaryAction,
-                                  icon: const Icon(Icons.add),
-                                  label: Text(primaryActionLabel),
+                              ? SizedBox(
+                                  width: 164,
+                                  child: FilledButton.icon(
+                                    onPressed: onPrimaryAction,
+                                    icon: const Icon(Icons.add_rounded),
+                                    label: Text(primaryActionLabel),
+                                  ),
                                 )
                               : FloatingActionButton.small(
+                                  elevation: 0,
                                   onPressed: onPrimaryAction,
                                   tooltip: primaryActionLabel,
-                                  child: const Icon(Icons.add),
+                                  child: const Icon(Icons.add_rounded),
                                 ),
                         ],
                       ],
@@ -104,7 +128,13 @@ class ResponsiveShell extends StatelessWidget {
                       ),
                   ],
                 ),
-                const VerticalDivider(width: 1, thickness: 1),
+                VerticalDivider(
+                  width: 1,
+                  thickness: 0.7,
+                  color: theme.colorScheme.outlineVariant.withValues(
+                    alpha: 0.38,
+                  ),
+                ),
                 Expanded(child: current),
               ],
             ),
@@ -116,21 +146,34 @@ class ResponsiveShell extends StatelessWidget {
           floatingActionButton: onPrimaryAction == null
               ? null
               : FloatingActionButton.extended(
+                  elevation: 1,
                   onPressed: onPrimaryAction,
-                  icon: const Icon(Icons.add),
+                  icon: const Icon(Icons.add_rounded),
                   label: Text(primaryActionLabel),
                 ),
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: selectedIndex,
-            onDestinationSelected: onSelected,
-            destinations: [
-              for (final item in destinations)
-                NavigationDestination(
-                  icon: Icon(item.icon),
-                  selectedIcon: Icon(item.selectedIcon),
-                  label: item.label,
+          bottomNavigationBar: DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border(
+                top: BorderSide(
+                  color: theme.colorScheme.outlineVariant.withValues(
+                    alpha: 0.38,
+                  ),
+                  width: 0.7,
                 ),
-            ],
+              ),
+            ),
+            child: NavigationBar(
+              selectedIndex: selectedIndex,
+              onDestinationSelected: onSelected,
+              destinations: [
+                for (final item in destinations)
+                  NavigationDestination(
+                    icon: Icon(item.icon),
+                    selectedIcon: Icon(item.selectedIcon),
+                    label: item.label,
+                  ),
+              ],
+            ),
           ),
         );
       },

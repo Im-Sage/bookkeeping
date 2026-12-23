@@ -45,11 +45,24 @@ class CategoryProvider extends ChangeNotifier {
     }
   }
 
-  Future<String?> create(String name, String type) =>
-      _change(() => _repository.createCategory(name: name, type: type));
+  Future<String?> create(String name, String type, {String? icon}) => _change(
+    () => _repository.createCategory(name: name, type: type, icon: icon),
+  );
 
-  Future<String?> rename(CategoryModel item, String name) =>
-      _change(() => _repository.updateCategory(item.id!, name, item.type));
+  Future<String?> rename(
+    CategoryModel item,
+    String name, {
+    String? icon,
+    bool updateIcon = false,
+  }) => _change(
+    () => _repository.updateCategory(
+      item.id!,
+      name,
+      item.type,
+      icon: icon,
+      updateIcon: updateIcon,
+    ),
+  );
 
   Future<String?> delete(CategoryModel item) =>
       _change(() => _repository.softDeleteCategory(item.id!));
